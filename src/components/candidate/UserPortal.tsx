@@ -724,8 +724,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({ initialCandidate }) => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {assessmentMaster.map((asm) => {
               const assign = assignments.find(a => a.Assessment_ID === asm.Assessment_ID);
-              const attempt = attempts.find(a => a.Assessment_ID === asm.Assessment_ID && a.Attempt_Status === 'COMPLETED');
-              const inProgress = attempts.find(a => a.Assessment_ID === asm.Assessment_ID && a.Attempt_Status === 'IN_PROGRESS');
+              const attempt = [...attempts].reverse().find(a => a.Assessment_ID === asm.Assessment_ID && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
+              const inProgress = [...attempts].reverse().find(a => a.Assessment_ID === asm.Assessment_ID && a.Attempt_Status === 'IN_PROGRESS');
               const isLive = ApiService.isAssessmentLive(asm.Assessment_ID);
 
               // Determine Card Status Color
@@ -734,10 +734,10 @@ export const UserPortal: React.FC<UserPortalProps> = ({ initialCandidate }) => {
               let statusText = 'Waiting for Admin';
               let isClickable = false;
 
-              if (attempt) {
+              if (attempt && !assign?.Retake_Approved) {
                 statusColor = 'border-emerald-300 bg-emerald-50/20';
                 badgeColor = 'bg-emerald-100 text-emerald-800 border border-emerald-300';
-                statusText = `Completed (${attempt.Score}/30)`;
+                statusText = `Completed (${attempt.Score}/${attempt.Total_Marks || 30}${attempt.Set_Code ? ` • ${attempt.Set_Code.replace('_', ' ')}` : ''})`;
               } else if (inProgress) {
                 statusColor = 'border-amber-300 bg-amber-50/20';
                 badgeColor = 'bg-amber-100 text-amber-800 border border-amber-300';
@@ -1722,16 +1722,23 @@ export const UserPortal: React.FC<UserPortalProps> = ({ initialCandidate }) => {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {assessmentMaster.map(asm => {
-              const att = attempts.find(a => a.Assessment_ID === asm.Assessment_ID && a.Attempt_Status === 'COMPLETED');
+              const att = [...attempts].reverse().find(a => a.Assessment_ID === asm.Assessment_ID && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
               return (
                 <div key={asm.Assessment_ID} className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase">{asm.Assessment_Type}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-500 uppercase">{asm.Assessment_Type}</span>
+                    {att?.Set_Code && (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200">
+                        {att.Set_Code.replace('_', ' ')}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-baseline justify-between">
                     <span className="text-2xl font-black text-slate-900">
-                      {att ? `${att.Score} / 30` : 'Not Taken'}
+                      {att ? `${att.Score} / ${att.Total_Marks || 30}` : 'Not Taken'}
                     </span>
                     <span className="text-xs font-bold text-blue-900">
-                      {att ? `${Math.round((att.Score / 30) * 100)}%` : '0%'}
+                      {att ? `${Math.round((att.Score / (att.Total_Marks || 30)) * 100)}%` : '0%'}
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-500 block">

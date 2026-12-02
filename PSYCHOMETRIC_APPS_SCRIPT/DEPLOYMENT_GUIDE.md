@@ -23,10 +23,20 @@ We have provided a single self-contained script file that automatically sets up 
 3. Open [`PSYCHOMETRIC_APPS_SCRIPT/AllInOneCode.gs`](file:///c:/Users/srimp/Downloads/Psychometric/PSYCHOMETRIC_APPS_SCRIPT/AllInOneCode.gs), copy all contents, and paste them into the Apps Script editor.
 4. Click **Save** (`Ctrl + S`).
 
-### Step 2: Initialize Database Sheets
+### Step 2: Initialize Database Sheets & Authorize Email Alerts
 1. In the Apps Script toolbar function dropdown, select **`setupMasterDatabase`**.
 2. Click **Run**. Grant permissions when prompted.
-3. This creates all 14 relational database sheets with headers and sets up default Super Admin (`poojasri@trustgrid.ai`).
+3. This creates all 15 relational database sheets (including **`DB_15_Email_Alerts`** and the **`Set_Code`** column on assignments, attempts, and results) and sets up default Super Admin (`poojasri@trustgrid.ai`).
+4. **Authorize & Send All 6 Test Alert Emails (`poojasri.trustgrid@gmail.com`)**:
+   - In the Apps Script toolbar function dropdown, select **`testAdminEmailAlerts`** and click **Run**.
+   - Approve the **"Send email as you" (`MailApp`)** Google permission prompt.
+   - Check **`poojasri.trustgrid@gmail.com`** — you will immediately receive **all 6 live sample alert emails** (without adding any dummy candidate rows to your database):
+     1. **Registration Alert** (candidate profile, college, 10th/12th marks, CGPA, JEE/GATE)
+     2. **Exam Taking Alert** (Assessment 1: Aptitude — `SET A` started)
+     3. **Test 1 Completed & Evaluated Alert** (Aptitude — `SET A`, Score `26/30`, section breakdown + Q1–Q30 audit)
+     4. **Test 2 Completed & Evaluated Alert** (Comprehension — `SET B`, Score `25/30`, Passage 1–3 breakdown + Q1–Q30 audit)
+     5. **Test 3 Completed & Evaluated Alert** (EI & SJT — `SET C`, Score `27/30`, Combined `78/90` + Q1–Q30 audit)
+     6. **Video Profile Evaluation Alert** (Video submission reviewed & evaluated)
 
 ### Step 3: Deploy as a Web App
 1. Click **Deploy > Manage Deployments > Edit** (or New deployment).
@@ -34,6 +44,7 @@ We have provided a single self-contained script file that automatically sets up 
 3. Execute as: **Me**.
 4. Who has access: **Anyone**.
 5. Click **Deploy** and verify the Web App URL matches [`src/config.ts`](file:///c:/Users/srimp/Downloads/Psychometric/src/config.ts).
+6. In the Admin Portal (`/admin`), open **7. Email Alerts** and click **Send Test Alert Email** to confirm end-to-end live email delivery.
 
 ---
 

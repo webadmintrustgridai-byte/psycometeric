@@ -340,6 +340,7 @@ export interface AssessmentResult {
   Candidate_ID: string;
   Assessment_ID: string;
   Attempt_ID: string;
+  Set_Code?: QuestionSetCode;
   Section_Name: string;
   Total_Questions: number;
   Correct_Answers: number;
@@ -405,6 +406,33 @@ export interface SystemAuditLog {
   Timestamp: string;
   IP_Address: string;
   Details: string;
+}
+
+// ==========================================
+// DB_15_Email_Alerts: ADMIN EMAIL ALERT TELEMETRY
+// ==========================================
+export type EmailAlertType =
+  | 'REGISTRATION'
+  | 'EXAM_STARTED'
+  | 'EVALUATION_COMPLETED'
+  | 'VIDEO_EVALUATION'
+  | 'TEST_ALERT';
+
+export interface EmailAlertRecord {
+  Alert_ID: string;
+  Alert_Type: EmailAlertType;
+  Recipient_Email: string;
+  Candidate_ID: string;
+  Candidate_Name: string;
+  Candidate_Email?: string;
+  Assessment_ID?: string;
+  Assessment_Name?: string;
+  Set_Code?: string;
+  Score_Summary?: string;
+  Subject: string;
+  Delivery_Status: 'DISPATCHED' | 'SENT' | 'FAILED';
+  Details: string;
+  Timestamp: string;
 }
 
 // ==========================================

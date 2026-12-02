@@ -88,9 +88,11 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(attempt.Attempt_Status === 'COMPLETED' || attempt.Attempt_Status === 'TIME_EXPIRED');
   const [submissionResult, setSubmissionResult] = useState<any>(null);
+  const hasSubmittedRef = useRef<boolean>(attempt.Attempt_Status === 'COMPLETED' || attempt.Attempt_Status === 'TIME_EXPIRED');
 
   // Anti-Cheating & Audit State
   const [tabSwitchWarnings, setTabSwitchWarnings] = useState(0);
+  const tabSwitchWarningsRef = useRef<number>(0);
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
   const [showSecurityWarning, setShowSecurityWarning] = useState<string | null>(null);
 
@@ -188,6 +190,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
       if (document.hidden) {
         setTabSwitchWarnings(prev => {
           const newCount = prev + 1;
+          tabSwitchWarningsRef.current = newCount;
           ApiService.logAudit(
             candidate.Candidate_ID,
             'CANDIDATE',
@@ -277,11 +280,16 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
   // SUBMISSION LOGIC
   // ==========================================
   const handleFinalSubmit = (submissionType: 'MANUAL' | 'AUTO_TIME_EXPIRED' = 'MANUAL') => {
+    if (hasSubmittedRef.current) return;
+    hasSubmittedRef.current = true;
     setShowConfirmModal(false);
     setIsSubmitted(true);
 
     try {
-      const res = ApiService.submitAssessmentAttempt(attempt.Attempt_ID, submissionType);
+      const res = ApiService.submitAssessmentAttempt(attempt.Attempt_ID, submissionType, {
+        tabSwitchWarnings: tabSwitchWarningsRef.current
+      });
+      setAttempt(res.attempt);
       setSubmissionResult(res.calculation);
 
       try {
@@ -326,7 +334,10 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
               {assessmentMaster.Assessment_Name}
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Candidate: <span className="font-semibold text-slate-800">{candidate.Full_Name}</span> ({candidate.Candidate_ID})
+              Candidate: <span className="font-semibold text-slate-800">{candidate.Full_Name}</span> ({candidate.Candidate_ID}) • Paper:{' '}
+              <span className="font-bold text-blue-900">
+                {activeSet === 'SET_A' ? 'SET A' : activeSet === 'SET_B' ? 'SET B' : 'SET C'}
+              </span>
             </p>
           </div>
 
@@ -335,19 +346,19 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
             <div>
               <span className="text-xs font-bold text-slate-500 uppercase block">Score Achieved</span>
               <span className="text-3xl font-black text-slate-900 mt-1 block">
-                {submissionResult?.totalScore ?? attempt.Score} / 30
+                {submissionResult?.totalScore ?? attempt.Score} / {submissionResult?.totalPossible ?? attempt.Total_Marks ?? 30}
               </span>
             </div>
             <div>
               <span className="text-xs font-bold text-slate-500 uppercase block">Percentage</span>
               <span className="text-3xl font-black text-blue-900 mt-1 block">
-                {submissionResult?.percentageScore ?? Math.round((attempt.Score / 30) * 100)}%
+                {submissionResult?.percentageScore ?? Math.round((attempt.Score / (attempt.Total_Marks || 30)) * 100)}%
               </span>
             </div>
           </div>
 
           <div className="p-4 bg-blue-50/50 rounded-2xl border border-blue-200 text-xs text-slate-600 leading-relaxed max-w-lg mx-auto">
-            <span className="font-bold text-blue-950">Campus Assessment Record Archived:</span> Your responses and STEN benchmarks have been verified and permanently written to the institutional Google Sheets database. Duplicate attempts are locked under single-attempt governance.
+            <span className="font-bold text-blue-950">Campus Assessment Record Archived & Coordinator Notified:</span> Your score, paper set ({activeSet.replace('_', ' ')}), section evaluation, and responses have been written to Google Sheets and dispatched via alert email to the assessment coordinator.
           </div>
 
           <div className="pt-2">

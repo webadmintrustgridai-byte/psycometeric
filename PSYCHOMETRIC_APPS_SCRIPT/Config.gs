@@ -5,7 +5,8 @@
 
 var CONFIG = {
   APP_NAME: 'TRUSTGRID.AI Psychometric & Video Assessment Platform',
-  VERSION: '1.0.0',
+  VERSION: '1.1.0',
+  ADMIN_ALERT_EMAIL: 'poojasri.trustgrid@gmail.com',
   
   // Properties service keys
   PROPERTY_KEYS: {

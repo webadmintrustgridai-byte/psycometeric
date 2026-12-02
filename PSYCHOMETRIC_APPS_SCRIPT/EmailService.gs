@@ -52,6 +52,103 @@ var EmailService = {
   },
 
   /**
+   * Resolve Admin Alert Email (defaults to poojasri.trustgrid@gmail.com)
+   */
+  getAdminAlertEmail: function() {
+    return getConfigValue('ADMIN_ALERT_EMAIL', CONFIG.ADMIN_ALERT_EMAIL || 'poojasri.trustgrid@gmail.com');
+  },
+
+  /**
+   * Alert 1: Candidate Registration Alert -> poojasri.trustgrid@gmail.com
+   */
+  sendAdminRegistrationAlert: function(candidate) {
+    if (!candidate) return;
+    var to = this.getAdminAlertEmail();
+    var subject = '[TRUSTGRID.AI] New Registration Alert: ' + candidate.Full_Name + ' (' + candidate.Candidate_ID + ')';
+    var htmlBody = '' +
+      '<div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 10px;">' +
+      '  <div style="background:#001A9C; color:#fff; padding:16px; border-radius:8px;">' +
+      '    <h2 style="margin:0;">New Candidate Registration Alert</h2>' +
+      '  </div>' +
+      '  <div style="padding:16px 0; font-size:13px; line-height:1.6;">' +
+      '    <p><strong>Name:</strong> ' + candidate.Full_Name + ' (' + candidate.Candidate_ID + ')</p>' +
+      '    <p><strong>Email:</strong> ' + (candidate.Email || candidate.Primary_Email || 'N/A') + '</p>' +
+      '    <p><strong>Phone:</strong> ' + (candidate.Phone_Number || candidate.Mobile_Number || 'N/A') + '</p>' +
+      '    <p><strong>Qualification / College:</strong> ' + (candidate.Qualification || candidate.College_Name || 'N/A') + '</p>' +
+      '    <p><strong>Registered At:</strong> ' + Utils.getIsoTimestamp() + '</p>' +
+      '  </div>' +
+      '</div>';
+    try {
+      MailApp.sendEmail({ to: to, subject: subject, htmlBody: htmlBody, name: 'TRUSTGRID.AI Assessment Alerts' });
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'DELIVERED');
+    } catch (e) {
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'FAILED: ' + e.message);
+    }
+  },
+
+  /**
+   * Alert 2: Exam Taking Alert (Test Started) -> poojasri.trustgrid@gmail.com
+   */
+  sendAdminExamStartedAlert: function(candidate, template, attempt) {
+    var to = this.getAdminAlertEmail();
+    var candName = candidate ? candidate.Full_Name : (attempt ? attempt.Candidate_ID : 'Candidate');
+    var testName = template ? template.Title : (attempt ? attempt.Template_ID : 'Psychometric Assessment');
+    var setCode = (attempt && attempt.Set_Code) ? String(attempt.Set_Code).replace('_', ' ') : 'SET A';
+    var subject = '[TRUSTGRID.AI] Exam Started Alert: ' + candName + ' — ' + testName + ' (' + setCode + ')';
+    var htmlBody = '' +
+      '<div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 10px;">' +
+      '  <div style="background:#1e3a8a; color:#fff; padding:16px; border-radius:8px;">' +
+      '    <h2 style="margin:0;">Exam Taking Alert (In Progress)</h2>' +
+      '  </div>' +
+      '  <div style="padding:16px 0; font-size:13px; line-height:1.6;">' +
+      '    <p><strong>Candidate:</strong> ' + candName + ' (' + (candidate ? candidate.Candidate_ID : '') + ')</p>' +
+      '    <p><strong>Email:</strong> ' + (candidate ? candidate.Email : 'N/A') + '</p>' +
+      '    <p><strong>Test Started:</strong> ' + testName + '</p>' +
+      '    <p><strong>Paper Set:</strong> ' + setCode + '</p>' +
+      '    <p><strong>Attempt ID:</strong> ' + (attempt ? attempt.Attempt_ID : 'N/A') + '</p>' +
+      '    <p><strong>Start Time:</strong> ' + (attempt ? attempt.Start_Time : Utils.getIsoTimestamp()) + '</p>' +
+      '  </div>' +
+      '</div>';
+    try {
+      MailApp.sendEmail({ to: to, subject: subject, htmlBody: htmlBody, name: 'TRUSTGRID.AI Assessment Alerts' });
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'DELIVERED');
+    } catch (e) {
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'FAILED: ' + e.message);
+    }
+  },
+
+  /**
+   * Alert 3: Test Completion & Evaluation Alert -> poojasri.trustgrid@gmail.com
+   */
+  sendAdminEvaluationAlert: function(candidate, testName, setCode, scoreSummary, detailsHtml) {
+    var to = this.getAdminAlertEmail();
+    var candName = candidate ? candidate.Full_Name : 'Candidate';
+    var setLabel = String(setCode || 'SET_A').replace('_', ' ');
+    var subject = '[TRUSTGRID.AI] Evaluation Alert: ' + candName + ' — ' + testName + ' (' + setLabel + ') — ' + scoreSummary;
+    var htmlBody = '' +
+      '<div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 10px;">' +
+      '  <div style="background:#065f46; color:#fff; padding:16px; border-radius:8px;">' +
+      '    <h2 style="margin:0;">Evaluation & Score Alert</h2>' +
+      '  </div>' +
+      '  <div style="padding:16px 0; font-size:13px; line-height:1.6;">' +
+      '    <p><strong>Candidate:</strong> ' + candName + ' (' + (candidate ? candidate.Candidate_ID : '') + ')</p>' +
+      '    <p><strong>Email:</strong> ' + (candidate ? candidate.Email : 'N/A') + '</p>' +
+      '    <p><strong>Test / Evaluation:</strong> ' + testName + '</p>' +
+      '    <p><strong>Paper Set:</strong> ' + setLabel + '</p>' +
+      '    <p><strong>Result / Score:</strong> <strong>' + scoreSummary + '</strong></p>' +
+      (detailsHtml || '') +
+      '    <p><strong>Completed At:</strong> ' + Utils.getIsoTimestamp() + '</p>' +
+      '  </div>' +
+      '</div>';
+    try {
+      MailApp.sendEmail({ to: to, subject: subject, htmlBody: htmlBody, name: 'TRUSTGRID.AI Assessment Alerts' });
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'DELIVERED');
+    } catch (e) {
+      this.logNotification(to, 'ADMIN', subject, 'EMAIL', 'FAILED: ' + e.message);
+    }
+  },
+
+  /**
    * Log notification to DB_19_Notifications
    */
   logNotification: function(recipient, type, subject, channel, status) {

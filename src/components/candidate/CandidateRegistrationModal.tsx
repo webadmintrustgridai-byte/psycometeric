@@ -136,27 +136,49 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
     setIsSubmitting(true);
 
     try {
-      // 1. Create Candidate Record
-      const createdCandidate = ApiService.createCandidate({
-        Full_Name: formData.Full_Name.trim(),
-        Primary_Email: formData.Primary_Email.trim(),
-        Secondary_Email: formData.Secondary_Email.trim(),
-        Email: formData.Primary_Email.trim(),
-        Mobile_Number: formData.Mobile_Number.trim(),
-        WhatsApp_Number: formData.WhatsApp_Number.trim() || formData.Mobile_Number.trim(),
-        Date_of_Birth: formData.Date_of_Birth,
-        Gender: formData.Gender,
-        College_Name: formData.College_Name.trim(),
-        Department: formData.Department.trim(),
-        Degree: formData.Degree.trim(),
-        Academic_Year: formData.Academic_Year,
-        Current_Semester: formData.Current_Semester,
-        College_ID_Number: formData.College_ID_Number.trim(),
-        Photograph_URL: formData.Photograph_URL,
-        Resume_URL: formData.Resume_URL,
-        Registration_Status: 'APPROVED',
-        Profile_Status: 'PROFILE_COMPLETED'
-      });
+      // 1. Create Candidate Record (triggers Registration Alert Email with entrance exam summary if provided)
+      const modalEntranceExams =
+        formData.Entrance_Exam_Score || formData.Entrance_Exam_Percentile || formData.Entrance_Exam_Rank
+          ? [
+              {
+                Exam_Record_ID: `ENT_${Date.now()}`,
+                Candidate_ID: '',
+                Examination_Name: formData.Entrance_Exam_Name as any,
+                Examination_Year: formData.Entrance_Exam_Year,
+                Score: Number(formData.Entrance_Exam_Score) || undefined,
+                Percentile: Number(formData.Entrance_Exam_Percentile) || undefined,
+                Rank: Number(formData.Entrance_Exam_Rank) || undefined,
+                Scorecard_URL: formData.Scorecard_URL
+              }
+            ]
+          : undefined;
+
+      const createdCandidate = ApiService.createCandidate(
+        {
+          Full_Name: formData.Full_Name.trim(),
+          Primary_Email: formData.Primary_Email.trim(),
+          Secondary_Email: formData.Secondary_Email.trim(),
+          Email: formData.Primary_Email.trim(),
+          Mobile_Number: formData.Mobile_Number.trim(),
+          WhatsApp_Number: formData.WhatsApp_Number.trim() || formData.Mobile_Number.trim(),
+          Date_of_Birth: formData.Date_of_Birth,
+          Gender: formData.Gender,
+          College_Name: formData.College_Name.trim(),
+          Department: formData.Department.trim(),
+          Degree: formData.Degree.trim(),
+          Academic_Year: formData.Academic_Year,
+          Current_Semester: formData.Current_Semester,
+          College_ID_Number: formData.College_ID_Number.trim(),
+          Photograph_URL: formData.Photograph_URL,
+          Resume_URL: formData.Resume_URL,
+          Registration_Status: 'APPROVED',
+          Profile_Status: 'PROFILE_COMPLETED'
+        },
+        {
+          registrationSource: 'ADMIN_PORTAL_REGISTRATION',
+          entranceExams: modalEntranceExams
+        }
+      );
 
       // 2. Save Activities Record
       ApiService.saveCandidateActivities(createdCandidate.Candidate_ID, {

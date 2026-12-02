@@ -43,6 +43,19 @@ var HumanEvaluationService = {
       { candidateId: candidateId, ratingsCount: records.length }
     );
 
+    try {
+      var detailsList = records.map(function(r) {
+        return '<p><strong>' + r.Competency + ':</strong> ' + r.Score_1_to_5 + '/5 (' + r.Recommendation + ') — ' + r.Feedback + '</p>';
+      }).join('');
+      EmailService.sendAdminEvaluationAlert(
+        candidate,
+        'Human Interview Evaluation (' + interviewId + ')',
+        'EVALUATION',
+        records.length + ' Competencies Evaluated by ' + evaluatorId,
+        detailsList
+      );
+    } catch (e) {}
+
     return records;
   },
 

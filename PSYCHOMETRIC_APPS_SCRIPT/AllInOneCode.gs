@@ -4,19 +4,23 @@
  * Concurrency Safety with LockService • Atomic Upserts • Server-Authoritative Timers & Scoring
  * 
  * Target Spreadsheet ID: 16F6thCNBYdceto8Sxvf0t3Ldi9ao4lBokUGoOf8D0sI
- * 
+ * Master Admin Alert Email: poojasri.trustgrid@gmail.com
+ *
  * Instructions:
  * 1. Open Google Sheets (https://docs.google.com/spreadsheets/d/16F6thCNBYdceto8Sxvf0t3Ldi9ao4lBokUGoOf8D0sI).
  * 2. Click Extensions > Apps Script.
  * 3. Replace all existing code in Code.gs with this entire script.
  * 4. Click 'Save' (Ctrl+S / Cmd+S).
- * 5. Run setupMasterDatabase() once to automatically provision all 14 sheets with headers (idempotent, no duplicates).
- * 6. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
- * 7. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
- * 8. Ensure Web App execution is set to:
+ * 5. Run setupMasterDatabase() once to automatically provision all 15 sheets with headers (idempotent, no duplicates).
+ * 6. Run testAdminEmailAlerts() once to authorize MailApp email permissions and verify delivery to poojasri.trustgrid@gmail.com.
+ * 7. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
+ * 8. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
+ * 9. Ensure Web App execution is set to:
  *    - Execute as: 'Me'
  *    - Who has access: 'Anyone'
  */
+
+var ADMIN_ALERT_EMAIL = 'poojasri.trustgrid@gmail.com';
 
 var DB_TABS = {
   CANDIDATES: 'DB_1_Candidates',
@@ -32,7 +36,8 @@ var DB_TABS = {
   VIDEO_PROFILES: 'DB_11_Video_Profiles',
   ADMIN_USERS: 'DB_12_Admin_Users',
   CONFIG: 'DB_13_System_Configuration',
-  AUDIT_LOG: 'DB_14_Audit_Log'
+  AUDIT_LOG: 'DB_14_Audit_Log',
+  EMAIL_ALERTS: 'DB_15_Email_Alerts'
 };
 
 var SCHEMAS = {
@@ -67,12 +72,12 @@ var SCHEMAS = {
   ],
   DB_7_Assessment_Assignments: [
     'Assignment_ID', 'Candidate_ID', 'Assessment_ID', 'Scheduled_Date', 'Scheduled_Start_Time',
-    'Assignment_Status', 'Approved_By', 'Attempt_Allowed', 'Retake_Approved', 'Duration_Minutes', 'Retake_Reason'
+    'Assignment_Status', 'Approved_By', 'Attempt_Allowed', 'Retake_Approved', 'Duration_Minutes', 'Retake_Reason', 'Set_Code'
   ],
   DB_8_Assessment_Attempts: [
     'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Start_Timestamp', 'End_Timestamp',
     'End_Timestamp_Deadline', 'Duration_Seconds', 'Attempt_Status', 'Total_Questions', 'Answered_Questions',
-    'Score', 'Total_Marks', 'Submission_Type', 'Retake_Number'
+    'Score', 'Total_Marks', 'Submission_Type', 'Retake_Number', 'Set_Code'
   ],
   DB_9_Assessment_Responses: [
     'Response_ID', 'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Question_ID',
@@ -81,7 +86,7 @@ var SCHEMAS = {
   DB_10_Assessment_Results: [
     'Result_ID', 'Candidate_ID', 'Assessment_ID', 'Attempt_ID', 'Section_Name',
     'Total_Questions', 'Correct_Answers', 'Score', 'Total_Marks', 'Percentage',
-    'Result_Status'
+    'Result_Status', 'Set_Code'
   ],
   DB_11_Video_Profiles: [
     'Video_ID', 'Candidate_ID', 'Video_Title', 'Video_URL', 'Drive_File_ID', 'Duration_Seconds',
@@ -97,6 +102,13 @@ var SCHEMAS = {
   DB_14_Audit_Log: [
     'Log_ID', 'User_ID', 'User_Role', 'Action', 'Entity_Type',
     'Entity_ID', 'Timestamp', 'IP_Address', 'Details'
+  ],
+  DB_15_Email_Alerts: [
+    'Alert_ID', 'Timestamp_IST', 'Alert_Type', 'Recipient_Email',
+    'Candidate_ID', 'Candidate_Name', 'Candidate_Email',
+    'Assessment_ID', 'Assessment_Name', 'Set_Code',
+    'Score', 'Total_Marks', 'Percentage',
+    'Subject', 'Delivery_Status', 'Details'
   ]
 };
 
@@ -143,8 +155,11 @@ function handleRequest(e, method) {
       case 'healthCheck':
         responseData = {
           status: 'HEALTHY',
+          version: '5.1.0',
           database: 'TRUSTGRID.AI Psychometric & Video Platform',
           spreadsheetId: ss.getId(),
+          alertEmail: getAdminAlertEmail(payload),
+          alertsEnabled: ['REGISTRATION', 'EXAM_STARTED', 'EVALUATION_COMPLETED', 'VIDEO_EVALUATION'],
           timestamp: new Date().toISOString()
         };
         break;
@@ -171,7 +186,7 @@ function handleRequest(e, method) {
       case 'createCandidate':
       case 'saveCandidate':
       case 'registerCandidate':
-        responseData = saveCandidateRecord(ss, payload.candidate || payload);
+        responseData = saveCandidateRecord(ss, payload.candidate || payload, payload);
         break;
 
       case 'updateCandidate':
@@ -228,6 +243,7 @@ function handleRequest(e, method) {
         break;
 
       case 'bulkImportQuestions':
+      case 'importQuestions':
         responseData = bulkImportQuestionsRecord(ss, payload.questions || []);
         break;
 
@@ -242,7 +258,7 @@ function handleRequest(e, method) {
 
       case 'startAssessmentAttempt':
       case 'startAssessment':
-        responseData = startAssessmentAttemptRecord(ss, payload.attempt || payload);
+        responseData = startAssessmentAttemptRecord(ss, payload.attempt || payload, payload);
         break;
 
       case 'saveResponse':
@@ -256,11 +272,28 @@ function handleRequest(e, method) {
 
       // --- VIDEO PROFILES ---
       case 'submitVideoProfile':
-        responseData = submitVideoProfileRecord(ss, payload.video || payload);
+        responseData = submitVideoProfileRecord(ss, payload.video || payload, payload);
         break;
 
       case 'reviewVideoProfile':
         responseData = reviewVideoProfileRecord(ss, payload);
+        break;
+
+      // --- EMAIL ALERTS & NOTIFICATIONS ---
+      case 'testEmailAlert':
+        responseData = sendTestAdminEmailAlert(ss, payload.recipientEmail || payload.alertEmail);
+        break;
+
+      case 'sendAllTestEmails':
+        responseData = sendAllTestAdminEmails(ss, payload.recipientEmail || payload.alertEmail);
+        break;
+
+      case 'sendEvaluationAlert':
+        responseData = sendCustomEvaluationAlertEmail(ss, payload);
+        break;
+
+      case 'getEmailAlerts':
+        responseData = getSheetDataAsObjects(ss, DB_TABS.EMAIL_ALERTS);
         break;
 
       // --- DATA RETRIEVAL (GETTERS) ---
@@ -274,6 +307,10 @@ function handleRequest(e, method) {
 
       case 'getAttempts':
         responseData = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS);
+        break;
+      // New endpoint: returns attempts with candidate name, assessment name, set, and score
+      case 'getCandidateAttempts':
+        responseData = getCandidateAttempts(ss, payload.candidateId);
         break;
 
       case 'getResults':
@@ -297,6 +334,7 @@ function handleRequest(e, method) {
         break;
 
       case 'logAudit':
+      case 'logAuditEvent':
         responseData = appendRowToSheet(ss, DB_TABS.AUDIT_LOG, payload);
         break;
 
@@ -332,12 +370,22 @@ function jsonResponse(success, message, data, error) {
 // ==========================================
 function setupMasterDatabase() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureDatabaseSheets(ss);
+  ensureDatabaseSheets(ss, true);
   seedDefaultAdminAndAssessments(ss);
   return { status: 'DATABASE_SETUP_COMPLETE', sheetsCreated: Object.keys(DB_TABS).length };
 }
 
-function ensureDatabaseSheets(ss) {
+function ensureDatabaseSheets(ss, force) {
+  var cacheKey = 'TG_SCHEMA_VERIFIED_V51';
+  if (!force) {
+    try {
+      var cache = CacheService.getScriptCache();
+      if (cache && cache.get(cacheKey) === '1') {
+        return;
+      }
+    } catch (e) {}
+  }
+
   for (var key in DB_TABS) {
     var tabName = DB_TABS[key];
     var sheet = ss.getSheetByName(tabName);
@@ -353,9 +401,20 @@ function ensureDatabaseSheets(ss) {
       if (sheet.getLastRow() === 0 && headers.length > 0) {
         sheet.appendRow(headers);
         formatHeaderRow(sheet, headers.length);
+      } else if (headers.length > 0 && sheet.getLastColumn() < headers.length) {
+        // Safely append newly introduced trailing schema columns (e.g., Set_Code) without shifting existing data
+        var currentColCount = sheet.getLastColumn();
+        var missingHeaders = headers.slice(currentColCount);
+        sheet.getRange(1, currentColCount + 1, 1, missingHeaders.length).setValues([missingHeaders]);
+        formatHeaderRow(sheet, headers.length);
       }
     }
   }
+
+  try {
+    var cacheAfter = CacheService.getScriptCache();
+    if (cacheAfter) cacheAfter.put(cacheKey, '1', 21600);
+  } catch (e) {}
 }
 
 function formatHeaderRow(sheet, numCols) {
@@ -472,7 +531,7 @@ function upsertRowByCompositeKeys(sheet, keyColIndices, keyValues, rowArray) {
 // CORE RECORD OPERATIONS (ZERO DUPLICATES)
 // ==========================================
 
-function saveCandidateRecord(ss, candidate) {
+function saveCandidateRecord(ss, candidate, fullPayload) {
   var sheet = ss.getSheetByName(DB_TABS.CANDIDATES);
   var cleanEmail = (candidate.Primary_Email || candidate.Email || '').trim().toLowerCase();
   var candidateId = candidate.Candidate_ID;
@@ -495,33 +554,51 @@ function saveCandidateRecord(ss, candidate) {
     candidateId = 'CAN_' + new Date().getFullYear() + '_' + String(data.length).padStart(3, '0');
   }
 
+  var regDate = candidate.Registration_Date || new Date().toISOString();
+  var safePhotoUrl = safeCellValue(candidate.Photograph_URL || '');
   var row = [
     candidateId,
-    candidate.Registration_Date || new Date().toISOString(),
-    candidate.Full_Name || '',
+    regDate,
+    safeCellValue(candidate.Full_Name || ''),
     cleanEmail,
-    candidate.Secondary_Email || '',
-    candidate.Mobile_Number || '',
-    candidate.WhatsApp_Number || candidate.Mobile_Number || '',
+    safeCellValue(candidate.Secondary_Email || ''),
+    safeCellValue(candidate.Mobile_Number || ''),
+    safeCellValue(candidate.WhatsApp_Number || candidate.Mobile_Number || ''),
     candidate.Date_of_Birth || '2004-01-01',
-    candidate.College_Name || '',
-    candidate.Department || '',
-    candidate.Degree || 'B.Tech',
-    candidate.Academic_Year || '4th Year',
-    candidate.Current_Semester || 'Semester 7',
-    candidate.College_ID_Number || '',
-    candidate.Photograph_URL || '',
+    safeCellValue(candidate.College_Name || ''),
+    safeCellValue(candidate.Department || ''),
+    safeCellValue(candidate.Degree || 'B.Tech'),
+    safeCellValue(candidate.Academic_Year || '4th Year'),
+    safeCellValue(candidate.Current_Semester || 'Semester 7'),
+    safeCellValue(candidate.College_ID_Number || ''),
+    safePhotoUrl,
     candidate.Registration_Status || 'APPROVED',
     candidate.Profile_Status || 'PROFILE_COMPLETED',
     candidate.Approval_Date || new Date().toISOString(),
     candidate.Approved_By || 'ADM_001'
   ];
 
+  var savedObj = Object.assign({}, candidate, {
+    Candidate_ID: candidateId,
+    Registration_Date: regDate,
+    Primary_Email: cleanEmail,
+    Email: cleanEmail,
+    Photograph_URL: safePhotoUrl
+  });
+
   if (targetRow !== -1) {
     sheet.getRange(targetRow, 1, 1, row.length).setValues([row]);
+    // Still dispatch Registration Alert when explicitly triggered from a Registration form (never on admin updates where sendAlert === false)
+    if (fullPayload && fullPayload.sendAlert === true) {
+      sendRegistrationAlertEmail(ss, savedObj, fullPayload);
+    }
     return { Candidate_ID: candidateId, status: 'UPDATED' };
   } else {
     sheet.appendRow(row);
+    // Dispatch Registration Alert Email to Master Admin on brand new registration
+    if (!fullPayload || fullPayload.sendAlert !== false) {
+      sendRegistrationAlertEmail(ss, savedObj, fullPayload || {});
+    }
     return { Candidate_ID: candidateId, status: 'CREATED' };
   }
 }
@@ -665,7 +742,7 @@ function adminUpdateCandidateMasterRecord(ss, payload) {
   var updates = payload.updates || {};
 
   if (updates.candidate) {
-    saveCandidateRecord(ss, Object.assign({ Candidate_ID: candidateId }, updates.candidate));
+    saveCandidateRecord(ss, Object.assign({ Candidate_ID: candidateId }, updates.candidate), { sendAlert: false });
   }
   if (updates.academicProfile) {
     saveAcademicProfileRecords(ss, { candidateId: candidateId, profile: updates.academicProfile });
@@ -780,6 +857,60 @@ function deleteQuestionRecord(ss, questionId) {
   return { status: 'NOT_FOUND' };
 }
 
+function getCandidateAttempts(ss, candidateId) {
+  // Load required sheets
+  var candidateSheet = ss.getSheetByName(DB_TABS.CANDIDATES);
+  var attemptSheet = ss.getSheetByName(DB_TABS.ATTEMPTS);
+  var assessmentSheet = ss.getSheetByName(DB_TABS.ASSESSMENT_MASTER);
+
+  // Convert sheets to objects for easy lookup
+  var candidates = getSheetDataAsObjects(ss, DB_TABS.CANDIDATES);
+  var attempts = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS);
+  var assessments = getSheetDataAsObjects(ss, DB_TABS.ASSESSMENT_MASTER);
+
+  // Find candidate name
+  var candidateName = '';
+  for (var i = 0; i < candidates.length; i++) {
+    if (String(candidates[i].Candidate_ID) === String(candidateId)) {
+      candidateName = candidates[i].Full_Name || '';
+      break;
+    }
+  }
+
+  // Helper to map assessment id to name
+  var assessmentMap = {};
+  for (var j = 0; j < assessments.length; j++) {
+    var aid = assessments[j].Assessment_ID;
+    assessmentMap[aid] = assessments[j].Assessment_Name || aid;
+  }
+
+  // Filter attempts for this candidate and enrich data
+  var result = [];
+  for (var k = 0; k < attempts.length; k++) {
+    var att = attempts[k];
+    if (String(att.Candidate_ID) !== String(candidateId)) continue;
+    var totalMarks = Number(att.Total_Marks) || 30;
+    var scoreNum = Number(att.Score) || 0;
+    result.push({
+      Candidate_ID: att.Candidate_ID,
+      Candidate_Name: candidateName,
+      Assessment_ID: att.Assessment_ID,
+      Assessment_Name: assessmentMap[att.Assessment_ID] || resolveAssessmentName(ss, att.Assessment_ID),
+      Attempt_ID: att.Attempt_ID,
+      Set: att.Set_Code || 'SET_A',
+      Set_Code: att.Set_Code || 'SET_A',
+      Retake_Number: att.Retake_Number || 0,
+      Attempt_Status: att.Attempt_Status || '',
+      Score: scoreNum,
+      Total_Marks: totalMarks,
+      Percentage: totalMarks > 0 ? Math.round((scoreNum / totalMarks) * 100) : 0,
+      Start_Timestamp: att.Start_Timestamp || '',
+      End_Timestamp: att.End_Timestamp || ''
+    });
+  }
+  return result;
+}
+
 function bulkImportQuestionsRecord(ss, questions) {
   var sheet = ss.getSheetByName(DB_TABS.QUESTION_BANK);
   var count = 0;
@@ -841,16 +972,50 @@ function authorizeRetakeRecord(ss, payload) {
   return { status: 'NOT_FOUND' };
 }
 
-function startAssessmentAttemptRecord(ss, attempt) {
+function startAssessmentAttemptRecord(ss, attempt, fullPayload) {
   var sheet = ss.getSheetByName(DB_TABS.ATTEMPTS);
+  var setCode = attempt.Set_Code || (fullPayload && fullPayload.setCode) || 'SET_A';
   var row = [
-    attempt.Attempt_ID, attempt.Candidate_ID, attempt.Assessment_ID, attempt.Start_Timestamp,
-    attempt.End_Timestamp || '', attempt.End_Timestamp_Deadline, attempt.Duration_Seconds || 1800,
-    'IN_PROGRESS', attempt.Total_Questions || 30, 0, 0, attempt.Total_Marks || 30, 'MANUAL', attempt.Retake_Number || 0
+    attempt.Attempt_ID,
+    attempt.Candidate_ID,
+    attempt.Assessment_ID,
+    attempt.Start_Timestamp || new Date().toISOString(),
+    attempt.End_Timestamp || '',
+    attempt.End_Timestamp_Deadline || '',
+    attempt.Duration_Seconds || 1800,
+    'IN_PROGRESS',
+    attempt.Total_Questions || 30,
+    0,
+    0,
+    attempt.Total_Marks || 30,
+    'MANUAL',
+    attempt.Retake_Number || 0,
+    setCode
   ];
   // Upsert by Attempt_ID (col 0)
-  upsertRowByKey(sheet, 0, attempt.Attempt_ID, row);
-  return { status: 'ATTEMPT_STARTED', Attempt_ID: attempt.Attempt_ID };
+  var upsertRes = upsertRowByKey(sheet, 0, attempt.Attempt_ID, row);
+
+  // Also reflect IN_PROGRESS + Set_Code on DB_7_Assessment_Assignments if row exists
+  try {
+    var assignSheet = ss.getSheetByName(DB_TABS.ASSIGNMENTS);
+    if (assignSheet) {
+      var assignData = assignSheet.getDataRange().getValues();
+      for (var i = 1; i < assignData.length; i++) {
+        if (String(assignData[i][1]) === String(attempt.Candidate_ID) && String(assignData[i][2]) === String(attempt.Assessment_ID)) {
+          assignSheet.getRange(i + 1, 6).setValue('IN_PROGRESS');
+          assignSheet.getRange(i + 1, 12).setValue(setCode);
+          break;
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Send Exam Taking Alert Email on brand-new attempt start
+  if (upsertRes.action === 'INSERTED' && (!fullPayload || fullPayload.sendAlert !== false)) {
+    sendExamStartedAlertEmail(ss, Object.assign({}, attempt, { Set_Code: setCode }), fullPayload || {});
+  }
+
+  return { status: 'ATTEMPT_STARTED', Attempt_ID: attempt.Attempt_ID, Set_Code: setCode };
 }
 
 /**
@@ -881,30 +1046,146 @@ function saveAssessmentResponseRecord(ss, response) {
 function submitAssessmentRecord(ss, payload) {
   var sheet = ss.getSheetByName(DB_TABS.ATTEMPTS);
   var data = sheet.getDataRange().getValues();
+  var nowIso = payload.endTimestamp || new Date().toISOString();
+  var finalStatus = payload.submissionType === 'AUTO_TIME_EXPIRED' ? 'TIME_EXPIRED' : 'COMPLETED';
+  var totalQuestions = Number(payload.totalQuestions) || 30;
+  var totalMarks = Number(payload.totalMarks) || totalQuestions || 30;
+  var answeredQuestions = payload.answeredQuestions !== undefined ? Number(payload.answeredQuestions) : totalQuestions;
+  var scoreNum = Number(payload.score) || 0;
+  var pctScore = payload.percentageScore !== undefined
+    ? Number(payload.percentageScore)
+    : (totalMarks > 0 ? Math.round((scoreNum / totalMarks) * 100) : 0);
+
+  var resolvedSetCode = payload.setCode || 'SET_A';
+  var foundAttemptRow = -1;
+  var wasAlreadyCompleted = false;
 
   for (var i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.attemptId) {
-      sheet.getRange(i + 1, 5).setValue(new Date().toISOString());
-      sheet.getRange(i + 1, 8).setValue(payload.submissionType === 'AUTO_TIME_EXPIRED' ? 'TIME_EXPIRED' : 'COMPLETED');
-      sheet.getRange(i + 1, 10).setValue(payload.answeredQuestions || 30);
-      sheet.getRange(i + 1, 11).setValue(payload.score);
+    if (String(data[i][0]) === String(payload.attemptId)) {
+      foundAttemptRow = i + 1;
+      var existingStatus = String(data[i][7] || '');
+      if (existingStatus === 'COMPLETED' || existingStatus === 'TIME_EXPIRED') {
+        wasAlreadyCompleted = true;
+      }
+      if (!payload.setCode && data[i][14]) {
+        resolvedSetCode = String(data[i][14]);
+      }
+      sheet.getRange(foundAttemptRow, 5).setValue(nowIso);
+      sheet.getRange(foundAttemptRow, 8).setValue(finalStatus);
+      sheet.getRange(foundAttemptRow, 9).setValue(totalQuestions);
+      sheet.getRange(foundAttemptRow, 10).setValue(answeredQuestions);
+      sheet.getRange(foundAttemptRow, 11).setValue(scoreNum);
+      sheet.getRange(foundAttemptRow, 12).setValue(totalMarks);
+      sheet.getRange(foundAttemptRow, 13).setValue(payload.submissionType || 'MANUAL');
+      sheet.getRange(foundAttemptRow, 15).setValue(resolvedSetCode);
       break;
     }
   }
 
-  // Record summary result in DB_10_Assessment_Results (Upsert by Attempt_ID)
+  // Fallback insert if startAssessment request didn't land prior to submitAssessment
+  if (foundAttemptRow === -1) {
+    var fallbackRow = [
+      payload.attemptId || ('ATT_' + Date.now()),
+      payload.candidateId || '',
+      payload.assessmentId || '',
+      payload.startTimestamp || nowIso,
+      nowIso,
+      nowIso,
+      (Number(payload.durationMinutes) || 30) * 60,
+      finalStatus,
+      totalQuestions,
+      answeredQuestions,
+      scoreNum,
+      totalMarks,
+      payload.submissionType || 'MANUAL',
+      payload.retakeNumber || 0,
+      resolvedSetCode
+    ];
+    sheet.appendRow(fallbackRow);
+  }
+
+  // Update Assignment status to COMPLETED + Set_Code
+  try {
+    var assignSheet = ss.getSheetByName(DB_TABS.ASSIGNMENTS);
+    if (assignSheet) {
+      var assignData = assignSheet.getDataRange().getValues();
+      for (var aIdx = 1; aIdx < assignData.length; aIdx++) {
+        if (String(assignData[aIdx][1]) === String(payload.candidateId) && String(assignData[aIdx][2]) === String(payload.assessmentId)) {
+          assignSheet.getRange(aIdx + 1, 6).setValue('COMPLETED');
+          assignSheet.getRange(aIdx + 1, 12).setValue(resolvedSetCode);
+          break;
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Record summary result in DB_10_Assessment_Results (Upsert by Attempt_ID + Section_Name)
   var resSheet = ss.getSheetByName(DB_TABS.RESULTS);
   var resRow = [
-    'RES_' + payload.attemptId, payload.candidateId, payload.assessmentId, payload.attemptId,
-    'Overall Composite', payload.totalQuestions || 30, payload.score, payload.score,
-    payload.totalMarks || 30, Math.round(((payload.score) / (payload.totalMarks || 30)) * 100), 'RECORDED'
+    'RES_' + payload.attemptId,
+    payload.candidateId,
+    payload.assessmentId,
+    payload.attemptId,
+    'Overall Composite',
+    totalQuestions,
+    scoreNum,
+    scoreNum,
+    totalMarks,
+    pctScore,
+    'VERIFIED',
+    resolvedSetCode
   ];
-  upsertRowByKey(resSheet, 3, payload.attemptId, resRow);
+  upsertRowByCompositeKeys(resSheet, [3, 4], [payload.attemptId, 'Overall Composite'], resRow);
 
-  return { status: 'ASSESSMENT_SUBMITTED', score: payload.score };
+  // Also persist section-by-section evaluation rows in DB_10_Assessment_Results
+  var sections = payload.sectionResults || [];
+  for (var s = 0; s < sections.length; s++) {
+    var sec = sections[s];
+    var secTotal = Number(sec.totalQuestions) || 0;
+    var secScore = Number(sec.score) || 0;
+    var secPct = secTotal > 0 ? Math.round((secScore / secTotal) * 100) : 0;
+    var secRow = [
+      'RES_' + payload.attemptId + '_S' + (s + 1),
+      payload.candidateId,
+      payload.assessmentId,
+      payload.attemptId,
+      sec.sectionName || ('Section ' + (s + 1)),
+      secTotal,
+      Number(sec.correctAnswers) || 0,
+      secScore,
+      secTotal,
+      secPct,
+      'VERIFIED',
+      resolvedSetCode
+    ];
+    upsertRowByCompositeKeys(resSheet, [3, 4], [payload.attemptId, sec.sectionName || ('Section ' + (s + 1))], secRow);
+  }
+
+  // Send Complete Evaluation & Score Alert Email to Master Admin once completed
+  if (!wasAlreadyCompleted && payload.sendAlert !== false) {
+    var enrichedPayload = Object.assign({}, payload, {
+      setCode: resolvedSetCode,
+      score: scoreNum,
+      totalMarks: totalMarks,
+      totalQuestions: totalQuestions,
+      answeredQuestions: answeredQuestions,
+      percentageScore: pctScore,
+      endTimestamp: nowIso,
+      attemptStatus: finalStatus
+    });
+    sendExamCompletedEvaluationAlertEmail(ss, enrichedPayload);
+  }
+
+  return {
+    status: 'ASSESSMENT_SUBMITTED',
+    score: scoreNum,
+    totalMarks: totalMarks,
+    percentageScore: pctScore,
+    setCode: resolvedSetCode
+  };
 }
 
-function submitVideoProfileRecord(ss, video) {
+function submitVideoProfileRecord(ss, video, fullPayload) {
   var sheet = ss.getSheetByName(DB_TABS.VIDEO_PROFILES);
   var videoId = video.Video_ID || ('VID_' + video.Candidate_ID + '_' + Date.now());
 
@@ -922,23 +1203,64 @@ function submitVideoProfileRecord(ss, video) {
   ];
 
   // Upsert by Candidate_ID (col 1) + Video_Title (col 2)
-  upsertRowByCompositeKeys(sheet, [1, 2], [video.Candidate_ID, video.Video_Title || 'Technical Presentation'], row);
+  var res = upsertRowByCompositeKeys(sheet, [1, 2], [video.Candidate_ID, video.Video_Title || 'Technical Presentation'], row);
+
+  if (res.action === 'INSERTED' && (!fullPayload || fullPayload.sendAlert !== false)) {
+    sendVideoEvaluationAlertEmail(ss, {
+      mode: 'SUBMITTED',
+      candidateId: video.Candidate_ID,
+      candidate: fullPayload && fullPayload.candidate,
+      videoId: videoId,
+      videoTitle: video.Video_Title || 'Candidate Video Profile',
+      videoUrl: video.Video_URL || '',
+      status: 'SUBMITTED (PENDING EVALUATION)',
+      reviewedBy: '',
+      comments: 'Candidate submitted a new video profile ready for evaluation.',
+      alertEmail: fullPayload && fullPayload.alertEmail
+    });
+  }
+
   return { status: 'VIDEO_SUBMITTED', Video_ID: videoId };
 }
 
 function reviewVideoProfileRecord(ss, payload) {
   var sheet = ss.getSheetByName(DB_TABS.VIDEO_PROFILES);
   var data = sheet.getDataRange().getValues();
+  var candidateId = (payload.video && payload.video.Candidate_ID) || payload.candidateId || '';
+  var videoTitle = (payload.video && payload.video.Video_Title) || 'Candidate Video Profile';
+  var videoUrl = (payload.video && payload.video.Video_URL) || '';
+  var reviewer = payload.reviewedBy || payload.adminId || 'ADM_001';
 
+  var updated = false;
   for (var i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.videoId) {
+    if (String(data[i][0]) === String(payload.videoId)) {
+      candidateId = candidateId || String(data[i][1] || '');
+      videoTitle = String(data[i][2] || videoTitle);
+      videoUrl = String(data[i][3] || videoUrl);
       sheet.getRange(i + 1, 8).setValue(payload.status);
-      sheet.getRange(i + 1, 9).setValue(payload.reviewedBy || 'ADM_001');
+      sheet.getRange(i + 1, 9).setValue(reviewer);
       sheet.getRange(i + 1, 10).setValue(payload.comments || '');
-      return { status: 'VIDEO_REVIEW_SAVED' };
+      updated = true;
+      break;
     }
   }
-  return { status: 'NOT_FOUND' };
+
+  if (payload.sendAlert !== false) {
+    sendVideoEvaluationAlertEmail(ss, {
+      mode: 'EVALUATED',
+      candidateId: candidateId,
+      candidate: payload.candidate,
+      videoId: payload.videoId,
+      videoTitle: videoTitle,
+      videoUrl: videoUrl,
+      status: payload.status || 'REVIEWED',
+      reviewedBy: reviewer,
+      comments: payload.comments || '',
+      alertEmail: payload.alertEmail
+    });
+  }
+
+  return updated ? { status: 'VIDEO_REVIEW_SAVED' } : { status: 'NOT_FOUND_ALERT_DISPATCHED' };
 }
 
 function appendRowToSheet(ss, sheetName, rowObject) {
@@ -998,7 +1320,7 @@ function deduplicateDatabase(ss) {
     DB_7_Assessment_Assignments: [1, 2], // Candidate_ID + Assessment_ID
     DB_8_Assessment_Attempts: [0], // Attempt_ID
     DB_9_Assessment_Responses: [1, 4], // Attempt_ID + Question_ID
-    DB_10_Assessment_Results: [3], // Attempt_ID
+    DB_10_Assessment_Results: [3, 4], // Attempt_ID + Section_Name
     DB_11_Video_Profiles: [0], // Video_ID
     DB_12_Admin_Users: [2] // Email
   };
@@ -1111,4 +1433,1322 @@ function updateAssessmentLiveStateRecord(ss, payload) {
   }
 
   return { status: 'ASSESSMENT_LIVE_STATE_UPDATED', payload: payload };
+}
+
+// =========================================================================
+// AUTOMATED ADMIN EMAIL ALERT ENGINE (poojasri.trustgrid@gmail.com)
+// 1. Registration Alert
+// 2. Exam Taking Alert (Test Started + Test Name + Paper Set)
+// 3. Evaluation & Completion Alert (Full Score, Test, Set, Section Breakdown & Answers)
+// 4. Video Profile & Evaluation Review Alerts
+// =========================================================================
+
+function safeCellValue(val) {
+  if (val === null || val === undefined) return '';
+  var s = String(val);
+  if (s.indexOf('data:') === 0 && s.length > 1000) {
+    return '[Uploaded File Attached Locally]';
+  }
+  if (s.length > 48000) {
+    return s.substring(0, 48000) + '... [truncated]';
+  }
+  return s;
+}
+
+function getAdminAlertEmail(payload) {
+  if (payload && payload.alertEmail && String(payload.alertEmail).indexOf('@') !== -1) {
+    return String(payload.alertEmail).trim();
+  }
+  try {
+    var propEmail = PropertiesService.getScriptProperties().getProperty('ADMIN_ALERT_EMAIL');
+    if (propEmail && String(propEmail).indexOf('@') !== -1) {
+      return String(propEmail).trim();
+    }
+  } catch (e) {}
+  return ADMIN_ALERT_EMAIL;
+}
+
+function escapeHtml(val) {
+  return String(val === null || val === undefined ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatIstTimestamp(isoInput) {
+  try {
+    var d = isoInput ? new Date(isoInput) : new Date();
+    if (isNaN(d.getTime())) d = new Date();
+    return Utilities.formatDate(d, 'Asia/Kolkata', 'dd MMM yyyy, hh:mm:ss a') + ' IST';
+  } catch (e) {
+    return new Date().toISOString();
+  }
+}
+
+function formatSetLabel(setCode) {
+  var s = String(setCode || 'SET_A').trim().toUpperCase();
+  if (s === 'SET_A' || s === 'A') return 'SET A';
+  if (s === 'SET_B' || s === 'B') return 'SET B';
+  if (s === 'SET_C' || s === 'C') return 'SET C';
+  return s.replace(/_/g, ' ');
+}
+
+function formatDurationSeconds(sec) {
+  var total = Math.max(0, Math.round(Number(sec) || 0));
+  var mins = Math.floor(total / 60);
+  var remSecs = total % 60;
+  return mins + 'm ' + (remSecs < 10 ? '0' : '') + remSecs + 's';
+}
+
+function getPerformanceBand(pct) {
+  var p = Number(pct) || 0;
+  if (p >= 85) return { label: 'Exemplary (Top Decile)', color: '#065f46', bg: '#d1fae5' };
+  if (p >= 70) return { label: 'Proficient (Above Benchmark)', color: '#1e3a8a', bg: '#dbeafe' };
+  if (p >= 50) return { label: 'Competent (Meets Benchmark)', color: '#92400e', bg: '#fef3c7' };
+  return { label: 'Developing (Needs Review)', color: '#9f1239', bg: '#ffe4e6' };
+}
+
+function resolveAssessmentName(ss, assessmentId, fallbackName) {
+  if (fallbackName) return String(fallbackName);
+  var defaults = {
+    ASM_APTITUDE: 'Assessment 1: Aptitude Assessment',
+    ASM_COMPREHENSION: 'Assessment 2: Test of Comprehension',
+    ASM_EI_SITUATIONAL: 'Assessment 3: Emotional Intelligence & Situational Reaction'
+  };
+  try {
+    var masters = getSheetDataAsObjects(ss, DB_TABS.ASSESSMENT_MASTER);
+    for (var i = 0; i < masters.length; i++) {
+      if (String(masters[i].Assessment_ID) === String(assessmentId) && masters[i].Assessment_Name) {
+        return String(masters[i].Assessment_Name);
+      }
+    }
+  } catch (e) {}
+  return defaults[assessmentId] || String(assessmentId || 'Psychometric Assessment');
+}
+
+function resolveCandidateForAlert(ss, candidateId, fallbackCandidate) {
+  var merged = {};
+  try {
+    var candidates = getSheetDataAsObjects(ss, DB_TABS.CANDIDATES);
+    for (var i = 0; i < candidates.length; i++) {
+      if (String(candidates[i].Candidate_ID) === String(candidateId)) {
+        merged = Object.assign({}, candidates[i]);
+        break;
+      }
+    }
+  } catch (e) {}
+  if (fallbackCandidate && typeof fallbackCandidate === 'object') {
+    for (var key in fallbackCandidate) {
+      if (fallbackCandidate[key] !== undefined && fallbackCandidate[key] !== '' && !merged[key]) {
+        merged[key] = fallbackCandidate[key];
+      }
+    }
+  }
+  merged.Candidate_ID = merged.Candidate_ID || candidateId || 'UNKNOWN';
+  merged.Full_Name = merged.Full_Name || 'Candidate';
+  merged.Primary_Email = merged.Primary_Email || merged.Email || 'N/A';
+  merged.Mobile_Number = merged.Mobile_Number || merged.Phone_Number || 'N/A';
+  merged.College_Name = merged.College_Name || merged.University || 'N/A';
+  merged.Department = merged.Department || 'N/A';
+  merged.Degree = merged.Degree || 'N/A';
+  merged.College_ID_Number = merged.College_ID_Number || 'N/A';
+  return merged;
+}
+
+function logEmailAlertRecord(ss, record) {
+  try {
+    var sheet = ss.getSheetByName(DB_TABS.EMAIL_ALERTS);
+    if (!sheet) return;
+    var alertId = 'ALR_' + Date.now() + '_' + Math.floor(Math.random() * 900 + 100);
+    sheet.appendRow([
+      alertId,
+      formatIstTimestamp(new Date()),
+      record.alertType || 'ALERT',
+      record.recipientEmail || ADMIN_ALERT_EMAIL,
+      record.candidateId || '',
+      record.candidateName || '',
+      record.candidateEmail || '',
+      record.assessmentId || '',
+      record.assessmentName || '',
+      record.setCode || '',
+      record.score !== undefined && record.score !== null ? record.score : '',
+      record.totalMarks !== undefined && record.totalMarks !== null ? record.totalMarks : '',
+      record.percentage !== undefined && record.percentage !== null ? record.percentage : '',
+      record.subject || '',
+      record.deliveryStatus || 'SENT',
+      record.details || ''
+    ]);
+  } catch (e) {
+    Logger.log('Failed logging email alert: ' + e.message);
+  }
+}
+
+function dispatchAdminEmail(ss, spec) {
+  var recipient = getAdminAlertEmail(spec);
+  var status = 'SENT';
+  var errorMsg = '';
+
+  try {
+    MailApp.sendEmail({
+      to: recipient,
+      subject: spec.subject,
+      body: spec.plainBody,
+      htmlBody: spec.htmlBody,
+      name: 'TRUSTGRID.AI Assessment Alerts'
+    });
+  } catch (err) {
+    status = 'FAILED';
+    errorMsg = err && err.message ? err.message : String(err);
+    Logger.log('[TRUSTGRID Email Alert FAILED] ' + spec.subject + ' -> ' + errorMsg);
+  }
+
+  logEmailAlertRecord(ss, {
+    alertType: spec.alertType,
+    recipientEmail: recipient,
+    candidateId: spec.candidateId,
+    candidateName: spec.candidateName,
+    candidateEmail: spec.candidateEmail,
+    assessmentId: spec.assessmentId,
+    assessmentName: spec.assessmentName,
+    setCode: spec.setCode,
+    score: spec.score,
+    totalMarks: spec.totalMarks,
+    percentage: spec.percentage,
+    subject: spec.subject,
+    deliveryStatus: status,
+    details: errorMsg ? ('ERROR: ' + errorMsg) : (spec.details || 'Delivered via Google Apps Script MailApp')
+  });
+
+  return {
+    recipient: recipient,
+    deliveryStatus: status,
+    error: errorMsg || null
+  };
+}
+
+function buildEmailWrapper(headerBg, badgeText, titleText, subtitleText, bodyHtml, spreadsheetUrl) {
+  return '' +
+    '<div style="font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Arial, sans-serif; background:#f1f5f9; padding:24px 12px; color:#0f172a;">' +
+    '  <div style="max-width:680px; margin:0 auto; background:#ffffff; border-radius:16px; overflow:hidden; border:1px solid #e2e8f0; box-shadow:0 4px 16px rgba(15,23,42,0.06);">' +
+    '    <div style="background:' + headerBg + '; padding:24px 28px; color:#ffffff;">' +
+    '      <div style="display:inline-block; background:rgba(255,255,255,0.18); border:1px solid rgba(255,255,255,0.3); border-radius:999px; padding:4px 12px; font-size:11px; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">' + escapeHtml(badgeText) + '</div>' +
+    '      <h1 style="margin:12px 0 4px; font-size:21px; line-height:1.3; font-weight:800;">' + escapeHtml(titleText) + '</h1>' +
+    '      <p style="margin:0; font-size:13px; opacity:0.9;">' + escapeHtml(subtitleText) + '</p>' +
+    '    </div>' +
+    '    <div style="padding:24px 28px;">' +
+           bodyHtml +
+    '      <div style="margin-top:24px; padding-top:16px; border-top:1px solid #e2e8f0; text-align:center;">' +
+    '        <a href="' + escapeHtml(spreadsheetUrl) + '" style="display:inline-block; background:#001A9C; color:#ffffff; text-decoration:none; padding:11px 22px; border-radius:10px; font-size:13px; font-weight:700;">Open Master Google Sheet Database</a>' +
+    '      </div>' +
+    '    </div>' +
+    '    <div style="background:#f8fafc; padding:14px 24px; border-top:1px solid #e2e8f0; text-align:center; font-size:11px; color:#64748b;">' +
+    '      TRUSTGRID.AI Automated Assessment Alert Engine &bull; Sent to ' + escapeHtml(ADMIN_ALERT_EMAIL) + ' &bull; ' + escapeHtml(formatIstTimestamp(new Date())) +
+    '    </div>' +
+    '  </div>' +
+    '</div>';
+}
+
+function buildKeyValueRows(rows) {
+  var html = '<table style="width:100%; border-collapse:collapse; font-size:13px; margin-bottom:16px;">';
+  for (var i = 0; i < rows.length; i++) {
+    var bg = i % 2 === 0 ? '#f8fafc' : '#ffffff';
+    html += '<tr style="background:' + bg + ';">' +
+      '<td style="padding:8px 12px; border:1px solid #e2e8f0; font-weight:700; color:#475569; width:38%;">' + escapeHtml(rows[i][0]) + '</td>' +
+      '<td style="padding:8px 12px; border:1px solid #e2e8f0; color:#0f172a; font-weight:600;">' + rows[i][1] + '</td>' +
+      '</tr>';
+  }
+  html += '</table>';
+  return html;
+}
+
+function getDefaultSampleCandidate() {
+  var nowIso = new Date().toISOString();
+  return {
+    Candidate_ID: 'CAN_SAMPLE_001',
+    Registration_Date: nowIso,
+    Full_Name: 'Aarav Sharma (Sample Test Alert)',
+    Primary_Email: 'aarav.sharma.sample@college.edu',
+    Secondary_Email: 'aarav.alt@gmail.com',
+    Email: 'aarav.sharma.sample@college.edu',
+    Mobile_Number: '+91 98765 43210',
+    WhatsApp_Number: '+91 98765 43210',
+    Date_of_Birth: '2004-05-14',
+    Gender: 'MALE',
+    College_Name: 'National Institute of Technology',
+    Department: 'Computer Science & Engineering',
+    Degree: 'B.Tech',
+    Academic_Year: '4th Year',
+    Current_Semester: 'Semester 7',
+    College_ID_Number: 'NIT-2022-CS-041',
+    Registration_Status: 'APPROVED',
+    Profile_Status: 'PROFILE_COMPLETED'
+  };
+}
+
+/**
+ * ALERT 1: CANDIDATE REGISTRATION ALERT
+ * Safe to invoke directly from Apps Script editor (uses sample candidate if called with no args).
+ */
+function sendRegistrationAlertEmail(ss, candidate, fullPayload) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  if (!candidate || typeof candidate !== 'object') {
+    candidate = getDefaultSampleCandidate();
+    fullPayload = fullPayload || {
+      registrationSource: 'APPS_SCRIPT_MANUAL_TEST',
+      academicSummary: {
+        overallCGPA: 9.14,
+        percentage10th: 95, maths10th: 98, science10th: 94, english10th: 92,
+        percentage12th: 94, maths12th: 97, physics12th: 95, chemistry12th: 91, english12th: 90
+      },
+      entranceExams: [
+        { Examination_Name: 'JEE_MAIN', Examination_Year: '2022', Percentile: 99.12, Rank: 8420 },
+        { Examination_Name: 'GATE', Examination_Year: '2026', Score: 815, Percentile: 99.45, Rank: 218 }
+      ]
+    };
+  }
+  var cand = resolveCandidateForAlert(ss, candidate.Candidate_ID, candidate);
+  var regTimeIst = formatIstTimestamp(cand.Registration_Date);
+  var source = (fullPayload && fullPayload.registrationSource) || 'CANDIDATE_PORTAL_SIGNUP';
+  var subject = '[TRUSTGRID.AI] New Registration Alert: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ')';
+
+  var bodyHtml = '<h3 style="margin:0 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">1. Candidate Identity & Contact</h3>' +
+    buildKeyValueRows([
+      ['Full Name', escapeHtml(cand.Full_Name)],
+      ['Candidate ID', '<code>' + escapeHtml(cand.Candidate_ID) + '</code>'],
+      ['Primary Email', escapeHtml(cand.Primary_Email)],
+      ['Secondary Email', escapeHtml(cand.Secondary_Email || 'N/A')],
+      ['Mobile / WhatsApp', escapeHtml(cand.Mobile_Number) + (cand.WhatsApp_Number && cand.WhatsApp_Number !== cand.Mobile_Number ? (' / ' + escapeHtml(cand.WhatsApp_Number)) : '')],
+      ['Date of Birth / Gender', escapeHtml(cand.Date_of_Birth || 'N/A') + ' &bull; ' + escapeHtml(cand.Gender || 'N/A')],
+      ['Registration Status', '<span style="background:#d1fae5; color:#065f46; padding:2px 8px; border-radius:6px; font-weight:700;">' + escapeHtml(cand.Registration_Status || 'APPROVED') + '</span>'],
+      ['Registered At', escapeHtml(regTimeIst)],
+      ['Registration Source', escapeHtml(source.replace(/_/g, ' '))]
+    ]);
+
+  bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">2. College & Academic Details</h3>' +
+    buildKeyValueRows([
+      ['College / Institute', escapeHtml(cand.College_Name)],
+      ['College ID / Roll Number', '<code>' + escapeHtml(cand.College_ID_Number) + '</code>'],
+      ['Degree & Department', escapeHtml(cand.Degree) + ' — ' + escapeHtml(cand.Department)],
+      ['Academic Year & Semester', escapeHtml(cand.Academic_Year || 'N/A') + ' (' + escapeHtml(cand.Current_Semester || 'N/A') + ')']
+    ]);
+
+  var acad = fullPayload && fullPayload.academicSummary;
+  if (acad) {
+    bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">3. Academic Credentials Submitted</h3>' +
+      buildKeyValueRows([
+        ['College Cumulative CGPA', '<strong>' + escapeHtml(acad.overallCGPA) + ' / 10.0</strong>'],
+        ['10th Standard (%)', escapeHtml(acad.percentage10th) + '% (Maths: ' + escapeHtml(acad.maths10th) + ', Science: ' + escapeHtml(acad.science10th) + ', English: ' + escapeHtml(acad.english10th) + ')'],
+        ['12th Standard (%)', escapeHtml(acad.percentage12th) + '% (Maths: ' + escapeHtml(acad.maths12th) + ', Physics: ' + escapeHtml(acad.physics12th) + ', Chemistry: ' + escapeHtml(acad.chemistry12th) + ', English: ' + escapeHtml(acad.english12th) + ')']
+      ]);
+  }
+
+  var exams = (fullPayload && fullPayload.entranceExams) || [];
+  if (exams.length > 0) {
+    var examRows = [];
+    for (var i = 0; i < exams.length; i++) {
+      var ex = exams[i];
+      var parts = [];
+      if (ex.Score) parts.push('Score: ' + ex.Score);
+      if (ex.Percentile) parts.push('Percentile: ' + ex.Percentile + '%');
+      if (ex.Rank) parts.push('Rank: #' + ex.Rank);
+      if (ex.Examination_Year) parts.push('Year: ' + ex.Examination_Year);
+      examRows.push([String(ex.Examination_Name || 'Exam').replace(/_/g, ' '), escapeHtml(parts.join(' | ') || 'Entered')]);
+    }
+    bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">4. Competitive Entrance Exams</h3>' +
+      buildKeyValueRows(examRows);
+  }
+
+  var plainBody = 'TRUSTGRID.AI - NEW REGISTRATION ALERT\n' +
+    'Candidate: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ')\n' +
+    'Email: ' + cand.Primary_Email + '\n' +
+    'Mobile: ' + cand.Mobile_Number + '\n' +
+    'College: ' + cand.College_Name + ' | Dept: ' + cand.Department + ' | Roll: ' + cand.College_ID_Number + '\n' +
+    'Registered At: ' + regTimeIst + '\n' +
+    'Master Sheet: ' + ss.getUrl();
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #001A9C 0%, #1e40af 100%)',
+    'New User Registration Alert',
+    cand.Full_Name + ' Registered',
+    cand.College_Name + ' • ' + cand.Department + ' • ' + cand.College_ID_Number,
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  return dispatchAdminEmail(ss, {
+    alertEmail: fullPayload && fullPayload.alertEmail,
+    alertType: 'REGISTRATION',
+    candidateId: cand.Candidate_ID,
+    candidateName: cand.Full_Name,
+    candidateEmail: cand.Primary_Email,
+    subject: subject,
+    plainBody: plainBody,
+    htmlBody: htmlBody,
+    details: 'New candidate registered from ' + cand.College_Name
+  });
+}
+
+/**
+ * ALERT 2: EXAM TAKING ALERT (TEST STARTED)
+ * Safe to invoke directly from Apps Script editor (uses sample attempt if called with no args).
+ */
+function sendExamStartedAlertEmail(ss, attempt, fullPayload) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  if (!attempt || typeof attempt !== 'object') {
+    var sampleCand = getDefaultSampleCandidate();
+    var nowIso = new Date().toISOString();
+    var deadlineIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    attempt = {
+      Attempt_ID: 'ATT_SAMPLE_APT_01',
+      Candidate_ID: sampleCand.Candidate_ID,
+      Assessment_ID: 'ASM_APTITUDE',
+      Set_Code: 'SET_A',
+      Start_Timestamp: nowIso,
+      End_Timestamp_Deadline: deadlineIso,
+      Duration_Seconds: 1800,
+      Total_Questions: 30,
+      Total_Marks: 30,
+      Retake_Number: 0
+    };
+    fullPayload = fullPayload || {
+      candidate: sampleCand,
+      assessmentName: 'Assessment 1: Aptitude Assessment',
+      setCode: 'SET_A',
+      durationMinutes: 30
+    };
+  }
+  var cand = resolveCandidateForAlert(ss, attempt.Candidate_ID, fullPayload && fullPayload.candidate);
+  var assessmentId = attempt.Assessment_ID || (fullPayload && fullPayload.assessmentId) || '';
+  var assessmentName = resolveAssessmentName(ss, assessmentId, fullPayload && fullPayload.assessmentName);
+  var setCode = attempt.Set_Code || (fullPayload && fullPayload.setCode) || 'SET_A';
+  var setLabel = formatSetLabel(setCode);
+  var startIst = formatIstTimestamp(attempt.Start_Timestamp);
+  var deadlineIst = formatIstTimestamp(attempt.End_Timestamp_Deadline);
+  var durationMins = (fullPayload && fullPayload.durationMinutes) || Math.round((Number(attempt.Duration_Seconds) || 1800) / 60);
+  var attemptLabel = Number(attempt.Retake_Number) > 0 ? ('Retake #' + attempt.Retake_Number) : 'Attempt 1 (Primary)';
+
+  var subject = '[TRUSTGRID.AI] Exam Started Alert: ' + cand.Full_Name + ' — ' + assessmentName + ' (' + setLabel + ')';
+
+  var highlightHtml = '' +
+    '<div style="background:#fffbeb; border:2px solid #f59e0b; border-radius:12px; padding:16px; margin-bottom:20px;">' +
+    '  <div style="font-size:11px; font-weight:800; color:#b45309; text-transform:uppercase; letter-spacing:0.6px;">Live Exam Session Started</div>' +
+    '  <div style="font-size:17px; font-weight:800; color:#0f172a; margin-top:4px;">' + escapeHtml(assessmentName) + '</div>' +
+    '  <div style="margin-top:8px;">' +
+    '    <span style="display:inline-block; background:#001A9C; color:#ffffff; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:800; margin-right:8px;">Paper: ' + escapeHtml(setLabel) + '</span>' +
+    '    <span style="display:inline-block; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700;">' + escapeHtml(durationMins) + ' Minutes • 30 Questions</span>' +
+    '  </div>' +
+    '</div>';
+
+  var bodyHtml = highlightHtml +
+    '<h3 style="margin:0 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">1. Candidate Details</h3>' +
+    buildKeyValueRows([
+      ['Candidate Name', escapeHtml(cand.Full_Name)],
+      ['Candidate ID', '<code>' + escapeHtml(cand.Candidate_ID) + '</code>'],
+      ['Email & Mobile', escapeHtml(cand.Primary_Email) + ' &bull; ' + escapeHtml(cand.Mobile_Number)],
+      ['College & Roll No', escapeHtml(cand.College_Name) + ' (' + escapeHtml(cand.College_ID_Number) + ')'],
+      ['Department & Degree', escapeHtml(cand.Degree) + ' — ' + escapeHtml(cand.Department)]
+    ]) +
+    '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">2. Active Exam Session Details</h3>' +
+    buildKeyValueRows([
+      ['Test Taken', '<strong>' + escapeHtml(assessmentName) + '</strong> (' + escapeHtml(assessmentId) + ')'],
+      ['Question Paper Set', '<strong style="color:#001A9C;">' + escapeHtml(setLabel) + '</strong> (' + escapeHtml(setCode) + ')'],
+      ['Attempt ID', '<code>' + escapeHtml(attempt.Attempt_ID) + '</code>'],
+      ['Attempt Type', escapeHtml(attemptLabel)],
+      ['Started At', escapeHtml(startIst)],
+      ['Auto-Submit Deadline', escapeHtml(deadlineIst)],
+      ['Allotted Duration', escapeHtml(durationMins) + ' Minutes (' + escapeHtml(attempt.Total_Questions || 30) + ' Qs / ' + escapeHtml(attempt.Total_Marks || 30) + ' Marks)']
+    ]);
+
+  var plainBody = 'TRUSTGRID.AI - EXAM TAKING ALERT\n' +
+    'Candidate: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ') | ' + cand.Primary_Email + '\n' +
+    'Test Started: ' + assessmentName + ' (' + assessmentId + ')\n' +
+    'Question Paper Set: ' + setLabel + ' (' + setCode + ')\n' +
+    'Attempt ID: ' + attempt.Attempt_ID + ' (' + attemptLabel + ')\n' +
+    'Started At: ' + startIst + '\n' +
+    'Deadline: ' + deadlineIst + '\n' +
+    'Master Sheet: ' + ss.getUrl();
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #1e3a8a 0%, #b45309 100%)',
+    'Exam Taking Alert • In Progress',
+    cand.Full_Name + ' Started an Assessment',
+    assessmentName + ' • Paper: ' + setLabel + ' • ' + startIst,
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  return dispatchAdminEmail(ss, {
+    alertEmail: fullPayload && fullPayload.alertEmail,
+    alertType: 'EXAM_STARTED',
+    candidateId: cand.Candidate_ID,
+    candidateName: cand.Full_Name,
+    candidateEmail: cand.Primary_Email,
+    assessmentId: assessmentId,
+    assessmentName: assessmentName,
+    setCode: setCode,
+    subject: subject,
+    plainBody: plainBody,
+    htmlBody: htmlBody,
+    details: 'Started ' + assessmentName + ' (' + setLabel + ') — ' + attemptLabel
+  });
+}
+
+/**
+ * Helper: Combine all 3 assessment statuses for candidate (from payload + Google Sheet DB_8)
+ */
+function buildAllModulesProgress(ss, candidateId, currentPayload) {
+  var modules = [
+    { id: 'ASM_APTITUDE', name: 'Assessment 1: Aptitude Assessment' },
+    { id: 'ASM_COMPREHENSION', name: 'Assessment 2: Test of Comprehension' },
+    { id: 'ASM_EI_SITUATIONAL', name: 'Assessment 3: Emotional Intelligence & Situational Reaction' }
+  ];
+
+  // If frontend already computed allModulesSummary, use it and cross-enrich with sheet rows
+  var sheetAttempts = [];
+  try {
+    sheetAttempts = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS).filter(function(a) {
+      return String(a.Candidate_ID) === String(candidateId) &&
+             (String(a.Attempt_Status) === 'COMPLETED' || String(a.Attempt_Status) === 'TIME_EXPIRED');
+    });
+  } catch (e) {}
+
+  var summaryMap = {};
+  if (currentPayload && Array.isArray(currentPayload.allModulesSummary)) {
+    for (var p = 0; p < currentPayload.allModulesSummary.length; p++) {
+      var item = currentPayload.allModulesSummary[p];
+      if (item && item.assessmentId) {
+        summaryMap[item.assessmentId] = item;
+      }
+    }
+  }
+
+  var rows = [];
+  var totalEarned = 0;
+  var totalPossibleCompleted = 0;
+  var completedCount = 0;
+
+  for (var m = 0; m < modules.length; m++) {
+    var mod = modules[m];
+    var entry = summaryMap[mod.id] || null;
+
+    // Override with the currently submitted module so it is guaranteed fresh
+    if (String(currentPayload.assessmentId) === mod.id) {
+      entry = {
+        assessmentId: mod.id,
+        assessmentName: currentPayload.assessmentName || mod.name,
+        status: currentPayload.attemptStatus || 'COMPLETED',
+        setCode: currentPayload.setCode || 'SET_A',
+        score: Number(currentPayload.score) || 0,
+        totalMarks: Number(currentPayload.totalMarks) || 30,
+        percentage: Number(currentPayload.percentageScore) || 0
+      };
+    } else if (!entry || entry.status === 'NOT_TAKEN') {
+      // Fallback lookup from Google Sheet DB_8_Assessment_Attempts
+      var matchingSheet = sheetAttempts.filter(function(a) { return String(a.Assessment_ID) === mod.id; });
+      if (matchingSheet.length > 0) {
+        var latest = matchingSheet[matchingSheet.length - 1];
+        var sc = Number(latest.Score) || 0;
+        var tm = Number(latest.Total_Marks) || 30;
+        entry = {
+          assessmentId: mod.id,
+          assessmentName: mod.name,
+          status: latest.Attempt_Status || 'COMPLETED',
+          setCode: latest.Set_Code || 'SET_A',
+          score: sc,
+          totalMarks: tm,
+          percentage: tm > 0 ? Math.round((sc / tm) * 100) : 0
+        };
+      }
+    }
+
+    if (entry && entry.status !== 'NOT_TAKEN' && entry.score !== null && entry.score !== undefined) {
+      completedCount++;
+      totalEarned += Number(entry.score) || 0;
+      totalPossibleCompleted += Number(entry.totalMarks) || 30;
+      rows.push(entry);
+    } else {
+      rows.push({
+        assessmentId: mod.id,
+        assessmentName: mod.name,
+        status: 'PENDING',
+        setCode: '-',
+        score: null,
+        totalMarks: 30,
+        percentage: null
+      });
+    }
+  }
+
+  return {
+    rows: rows,
+    completedCount: completedCount,
+    totalModules: modules.length,
+    totalEarned: Math.round(totalEarned * 10) / 10,
+    totalPossibleCompleted: totalPossibleCompleted,
+    overallOutOf90Pct: Math.round((totalEarned / 90) * 100)
+  };
+}
+
+/**
+ * ALERT 3: TEST COMPLETED & COMPLETE EVALUATION ALERT
+ * Sends score, which test was taken, which paper set (SET A / B / C), section breakdown,
+ * all-3-module cumulative standing, qualitative strengths/development areas, and Q1-Q30 audit!
+ * Safe to invoke directly from Apps Script editor (uses sample completion payload if called with no args).
+ */
+function sendExamCompletedEvaluationAlertEmail(ss, payload) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  if (!payload || typeof payload !== 'object') {
+    var sampleCand = getDefaultSampleCandidate();
+    var nowIso = new Date().toISOString();
+    var startIso = new Date(Date.now() - 22 * 60 * 1000).toISOString();
+    var sampleQuestions = [];
+    var sampleSecs = ['Quantitative Aptitude', 'Logical Reasoning', 'Data Interpretation'];
+    for (var qi = 0; qi < 30; qi++) {
+      var ok = qi < 26;
+      sampleQuestions.push({
+        number: qi + 1,
+        questionId: 'APT_A_' + String(qi + 1).padStart(2, '0'),
+        sectionName: sampleSecs[qi % sampleSecs.length],
+        selectedAnswer: ok ? 'A' : (qi === 29 ? '-' : 'B'),
+        correctAnswer: 'A',
+        isCorrect: ok,
+        marksAwarded: ok ? 1 : 0
+      });
+    }
+    payload = {
+      attemptId: 'ATT_SAMPLE_APT_01',
+      candidateId: sampleCand.Candidate_ID,
+      candidate: sampleCand,
+      assessmentId: 'ASM_APTITUDE',
+      assessmentName: 'Assessment 1: Aptitude Assessment',
+      setCode: 'SET_A',
+      retakeNumber: 0,
+      submissionType: 'MANUAL',
+      startTimestamp: startIso,
+      endTimestamp: nowIso,
+      durationMinutes: 30,
+      timeTakenSeconds: 1320,
+      totalQuestions: 30,
+      answeredQuestions: 29,
+      unansweredQuestions: 1,
+      score: 26,
+      totalMarks: 30,
+      percentageScore: 87,
+      sectionResults: [
+        { sectionName: 'Quantitative Aptitude', totalQuestions: 10, correctAnswers: 9, score: 9 },
+        { sectionName: 'Logical & Analytical Reasoning', totalQuestions: 10, correctAnswers: 9, score: 9 },
+        { sectionName: 'Verbal & Data Interpretation', totalQuestions: 10, correctAnswers: 8, score: 8 }
+      ],
+      strengths: [
+        'Robust quantitative reasoning and systematic problem decomposition',
+        'Strong inductive and deductive logical accuracy under timed constraints'
+      ],
+      developmentAreas: ['Accelerate speed on multi-tier data interpretation matrices'],
+      questionBreakdown: sampleQuestions,
+      tabSwitchWarnings: 0
+    };
+  }
+  var cand = resolveCandidateForAlert(ss, payload.candidateId, payload.candidate);
+  var assessmentId = payload.assessmentId || '';
+  var assessmentName = resolveAssessmentName(ss, assessmentId, payload.assessmentName);
+  var setCode = payload.setCode || 'SET_A';
+  var setLabel = formatSetLabel(setCode);
+  var scoreNum = Number(payload.score) || 0;
+  var totalMarks = Number(payload.totalMarks) || Number(payload.totalQuestions) || 30;
+  var pctScore = payload.percentageScore !== undefined
+    ? Number(payload.percentageScore)
+    : (totalMarks > 0 ? Math.round((scoreNum / totalMarks) * 100) : 0);
+  var overallSten = Math.min(10, Math.max(1, Math.round((pctScore / 100) * 9 + 1)));
+  var band = getPerformanceBand(pctScore);
+  var answeredCount = payload.answeredQuestions !== undefined ? Number(payload.answeredQuestions) : totalMarks;
+  var unansweredCount = payload.unansweredQuestions !== undefined ? Number(payload.unansweredQuestions) : Math.max(0, totalMarks - answeredCount);
+  var startIst = payload.startTimestamp ? formatIstTimestamp(payload.startTimestamp) : 'N/A';
+  var endIst = formatIstTimestamp(payload.endTimestamp || new Date());
+  var timeTakenStr = payload.timeTakenSeconds !== undefined ? formatDurationSeconds(payload.timeTakenSeconds) : 'N/A';
+  var durationMins = Number(payload.durationMinutes) || 30;
+  var submissionType = payload.submissionType || 'MANUAL';
+  var retakeLabel = Number(payload.retakeNumber) > 0 ? ('Retake #' + payload.retakeNumber) : 'Attempt 1 (Primary)';
+  var tabWarnings = Number(payload.tabSwitchWarnings) || 0;
+
+  var subject = '[TRUSTGRID.AI] Test Completed & Evaluated: ' + cand.Full_Name +
+    ' — ' + assessmentName + ' (' + setLabel + ') — Score: ' + scoreNum + '/' + totalMarks + ' (' + pctScore + '%)';
+
+  // HERO SCORE BANNER
+  var heroHtml = '' +
+    '<div style="background:#f8fafc; border:2px solid #001A9C; border-radius:14px; padding:18px; margin-bottom:20px;">' +
+    '  <table style="width:100%; border-collapse:collapse;">' +
+    '    <tr>' +
+    '      <td style="vertical-align:top; padding-right:12px;">' +
+    '        <div style="font-size:11px; font-weight:800; color:#475569; text-transform:uppercase; letter-spacing:0.6px;">Test Completed</div>' +
+    '        <div style="font-size:17px; font-weight:800; color:#0f172a; margin-top:4px;">' + escapeHtml(assessmentName) + '</div>' +
+    '        <div style="margin-top:10px;">' +
+    '          <span style="display:inline-block; background:#001A9C; color:#ffffff; padding:5px 12px; border-radius:999px; font-size:12px; font-weight:800; margin-right:6px;">Paper Set: ' + escapeHtml(setLabel) + '</span>' +
+    '          <span style="display:inline-block; background:' + band.bg + '; color:' + band.color + '; padding:5px 12px; border-radius:999px; font-size:12px; font-weight:800;">' + escapeHtml(band.label) + '</span>' +
+    '        </div>' +
+    '      </td>' +
+    '      <td style="text-align:right; vertical-align:middle; white-space:nowrap; border-left:1px solid #cbd5e1; padding-left:16px;">' +
+    '        <div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase;">Final Score</div>' +
+    '        <div style="font-size:30px; font-weight:900; color:#001A9C; line-height:1.1;">' + escapeHtml(scoreNum) + ' / ' + escapeHtml(totalMarks) + '</div>' +
+    '        <div style="font-size:14px; font-weight:800; color:#065f46; margin-top:2px;">' + escapeHtml(pctScore) + '% &bull; STEN ' + escapeHtml(overallSten) + '/10</div>' +
+    '      </td>' +
+    '    </tr>' +
+    '  </table>' +
+    '</div>';
+
+  // 1. Candidate Info
+  var bodyHtml = heroHtml +
+    '<h3 style="margin:0 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">1. Candidate Details</h3>' +
+    buildKeyValueRows([
+      ['Candidate Name', '<strong>' + escapeHtml(cand.Full_Name) + '</strong>'],
+      ['Candidate ID', '<code>' + escapeHtml(cand.Candidate_ID) + '</code>'],
+      ['Email & Mobile', escapeHtml(cand.Primary_Email) + ' &bull; ' + escapeHtml(cand.Mobile_Number)],
+      ['College / Institute', escapeHtml(cand.College_Name)],
+      ['Department & Degree', escapeHtml(cand.Degree) + ' — ' + escapeHtml(cand.Department)],
+      ['College Roll / ID No', '<code>' + escapeHtml(cand.College_ID_Number) + '</code>']
+    ]);
+
+  // 2. Complete Exam & Submission Telemetry
+  bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">2. Test, Paper Set & Execution Details</h3>' +
+    buildKeyValueRows([
+      ['Assessment / Test Taken', '<strong>' + escapeHtml(assessmentName) + '</strong> (' + escapeHtml(assessmentId) + ')'],
+      ['Question Paper Set Taken', '<strong style="color:#001A9C; font-size:14px;">' + escapeHtml(setLabel) + '</strong> (' + escapeHtml(setCode) + ')'],
+      ['Score Achieved', '<strong>' + escapeHtml(scoreNum) + ' / ' + escapeHtml(totalMarks) + ' (' + escapeHtml(pctScore) + '%)</strong> — STEN ' + escapeHtml(overallSten) + '/10'],
+      ['Attempt ID & Number', '<code>' + escapeHtml(payload.attemptId || 'N/A') + '</code> &bull; ' + escapeHtml(retakeLabel)],
+      ['Submission Type', escapeHtml(submissionType.replace(/_/g, ' '))],
+      ['Questions Answered', escapeHtml(answeredCount) + ' Answered / ' + escapeHtml(unansweredCount) + ' Unanswered (Total: ' + escapeHtml(totalMarks) + ')'],
+      ['Start Time (IST)', escapeHtml(startIst)],
+      ['Completed Time (IST)', escapeHtml(endIst)],
+      ['Time Taken vs Allotted', escapeHtml(timeTakenStr) + ' (Allotted: ' + escapeHtml(durationMins) + ' mins)'],
+      ['Proctoring Tab-Switch Warnings', tabWarnings > 0 ? ('<span style="color:#be123c; font-weight:800;">' + escapeHtml(tabWarnings) + ' warning(s) logged</span>') : '<span style="color:#065f46; font-weight:700;">0 (Clean Session)</span>']
+    ]);
+
+  // 3. Section-by-Section Evaluation Breakdown
+  var sections = payload.sectionResults || [];
+  if (sections.length > 0) {
+    bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">3. Section-by-Section Evaluation Breakdown</h3>' +
+      '<table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:16px;">' +
+      '<thead><tr style="background:#001A9C; color:#ffffff; text-align:left;">' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C;">Section / Competency</th>' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C; text-align:center;">Qs</th>' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C; text-align:center;">Correct</th>' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C; text-align:center;">Score</th>' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C; text-align:center;">%</th>' +
+      '<th style="padding:8px 10px; border:1px solid #001A9C; text-align:center;">STEN</th>' +
+      '</tr></thead><tbody>';
+
+    for (var s = 0; s < sections.length; s++) {
+      var sec = sections[s];
+      var sTot = Number(sec.totalQuestions) || 0;
+      var sScore = Number(sec.score) || 0;
+      var sPct = sTot > 0 ? Math.round((sScore / sTot) * 100) : 0;
+      var sSten = Math.min(10, Math.max(1, Math.round((sPct / 100) * 9 + 1)));
+      var sBg = s % 2 === 0 ? '#f8fafc' : '#ffffff';
+      bodyHtml += '<tr style="background:' + sBg + ';">' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; font-weight:600;">' + escapeHtml(sec.sectionName || 'General') + '</td>' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; text-align:center;">' + escapeHtml(sTot) + '</td>' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; text-align:center;">' + escapeHtml(sec.correctAnswers || 0) + '</td>' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' + escapeHtml(sScore) + '/' + escapeHtml(sTot) + '</td>' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; text-align:center; font-weight:700; color:#001A9C;">' + escapeHtml(sPct) + '%</td>' +
+        '<td style="padding:7px 10px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' + escapeHtml(sSten) + '/10</td>' +
+        '</tr>';
+    }
+    bodyHtml += '</tbody></table>';
+  }
+
+  // 4. Overall Standing Across ALL 3 Standardized Assessments
+  var progress = buildAllModulesProgress(ss, cand.Candidate_ID, payload);
+  bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">4. Candidate Cumulative Progress Across All 3 Tests (' + progress.completedCount + '/3 Completed)</h3>' +
+    '<table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:16px;">' +
+    '<thead><tr style="background:#1e293b; color:#ffffff; text-align:left;">' +
+    '<th style="padding:8px 10px; border:1px solid #1e293b;">Assessment Module</th>' +
+    '<th style="padding:8px 10px; border:1px solid #1e293b; text-align:center;">Set Taken</th>' +
+    '<th style="padding:8px 10px; border:1px solid #1e293b; text-align:center;">Status</th>' +
+    '<th style="padding:8px 10px; border:1px solid #1e293b; text-align:center;">Score</th>' +
+    '</tr></thead><tbody>';
+
+  for (var m = 0; m < progress.rows.length; m++) {
+    var modRow = progress.rows[m];
+    var isCurrent = String(modRow.assessmentId) === String(assessmentId);
+    var mBg = isCurrent ? '#eff6ff' : (m % 2 === 0 ? '#ffffff' : '#f8fafc');
+    bodyHtml += '<tr style="background:' + mBg + ';">' +
+      '<td style="padding:8px 10px; border:1px solid #e2e8f0; font-weight:' + (isCurrent ? '800' : '600') + ';">' +
+        escapeHtml(modRow.assessmentName) + (isCurrent ? ' <span style="color:#001A9C; font-size:10px;">(JUST COMPLETED)</span>' : '') +
+      '</td>' +
+      '<td style="padding:8px 10px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' +
+        (modRow.setCode && modRow.setCode !== '-' ? escapeHtml(formatSetLabel(modRow.setCode)) : '-') +
+      '</td>' +
+      '<td style="padding:8px 10px; border:1px solid #e2e8f0; text-align:center;">' + escapeHtml(modRow.status) + '</td>' +
+      '<td style="padding:8px 10px; border:1px solid #e2e8f0; text-align:center; font-weight:800; color:#001A9C;">' +
+        (modRow.score !== null ? (escapeHtml(modRow.score) + '/' + escapeHtml(modRow.totalMarks) + ' (' + escapeHtml(modRow.percentage) + '%)') : 'Not Taken') +
+      '</td>' +
+      '</tr>';
+  }
+  bodyHtml += '<tr style="background:#dbeafe; font-weight:800;">' +
+    '<td colspan="3" style="padding:9px 10px; border:1px solid #93c5fd; color:#1e3a8a;">Cumulative Combined Score (Across All 3 Modules)</td>' +
+    '<td style="padding:9px 10px; border:1px solid #93c5fd; text-align:center; color:#001A9C; font-size:13px;">' + escapeHtml(progress.totalEarned) + ' / 90 (' + escapeHtml(progress.overallOutOf90Pct) + '%)</td>' +
+    '</tr></tbody></table>';
+
+  // 5. Qualitative Strengths & Development Areas
+  var strengths = payload.strengths || [];
+  var devAreas = payload.developmentAreas || [];
+  if (strengths.length > 0 || devAreas.length > 0) {
+    bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">5. Psychometric Evaluation Insights</h3>' +
+      '<table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:16px;"><tr>' +
+      '<td style="width:50%; vertical-align:top; padding:12px; background:#ecfdf5; border:1px solid #a7f3d0;">' +
+      '<div style="font-weight:800; color:#065f46; margin-bottom:6px;">Key Strengths</div><ul style="margin:0; padding-left:16px; color:#064e3b;">' +
+      strengths.map(function(x) { return '<li style="margin-bottom:4px;">' + escapeHtml(x) + '</li>'; }).join('') +
+      '</ul></td>' +
+      '<td style="width:50%; vertical-align:top; padding:12px; background:#eff6ff; border:1px solid #bfdbfe;">' +
+      '<div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">Development Opportunities</div><ul style="margin:0; padding-left:16px; color:#1e40af;">' +
+      devAreas.map(function(x) { return '<li style="margin-bottom:4px;">' + escapeHtml(x) + '</li>'; }).join('') +
+      '</ul></td></tr></table>';
+  }
+
+  // 6. Question-by-Question Answer Audit (Q1-Q30)
+  var qBreakdown = payload.questionBreakdown || [];
+  if (qBreakdown.length > 0) {
+    bodyHtml += '<h3 style="margin:18px 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">6. Complete Question-by-Question Evaluation Sheet (' + qBreakdown.length + ' Questions)</h3>' +
+      '<table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:16px;">' +
+      '<thead><tr style="background:#334155; color:#ffffff;">' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:center;">Q#</th>' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:left;">ID & Section</th>' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:center;">Selected</th>' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:center;">Key</th>' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:center;">Result</th>' +
+      '<th style="padding:6px; border:1px solid #334155; text-align:center;">Marks</th>' +
+      '</tr></thead><tbody>';
+
+    for (var q = 0; q < qBreakdown.length; q++) {
+      var item = qBreakdown[q];
+      var qBg = q % 2 === 0 ? '#ffffff' : '#f8fafc';
+      var statusBadge = item.selectedAnswer === '-'
+        ? '<span style="color:#64748b;">Skipped</span>'
+        : (item.isCorrect
+            ? '<span style="color:#065f46; font-weight:800;">Correct</span>'
+            : '<span style="color:#be123c; font-weight:700;">Incorrect</span>');
+      bodyHtml += '<tr style="background:' + qBg + ';">' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' + escapeHtml(item.number) + '</td>' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0;"><code>' + escapeHtml(item.questionId) + '</code> &bull; ' + escapeHtml(item.sectionName) + '</td>' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' + escapeHtml(item.selectedAnswer) + '</td>' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0; text-align:center; font-weight:700; color:#001A9C;">' + escapeHtml(item.correctAnswer) + '</td>' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0; text-align:center;">' + statusBadge + '</td>' +
+        '<td style="padding:5px 6px; border:1px solid #e2e8f0; text-align:center; font-weight:700;">' + escapeHtml(item.marksAwarded) + '</td>' +
+        '</tr>';
+    }
+    bodyHtml += '</tbody></table>';
+  }
+
+  var plainSections = sections.map(function(s) {
+    var st = Number(s.totalQuestions) || 0;
+    var sc = Number(s.score) || 0;
+    return '  - ' + (s.sectionName || 'General') + ': ' + sc + '/' + st + ' (' + (st > 0 ? Math.round((sc / st) * 100) : 0) + '%)';
+  }).join('\n');
+
+  var plainBody = 'TRUSTGRID.AI - TEST COMPLETED & EVALUATION ALERT\n' +
+    '=================================================\n' +
+    'Candidate: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ')\n' +
+    'Email: ' + cand.Primary_Email + ' | Mobile: ' + cand.Mobile_Number + '\n' +
+    'College: ' + cand.College_Name + ' | Dept: ' + cand.Department + ' | Roll: ' + cand.College_ID_Number + '\n\n' +
+    'Test Taken: ' + assessmentName + ' (' + assessmentId + ')\n' +
+    'Question Paper Set: ' + setLabel + ' (' + setCode + ')\n' +
+    'Final Score: ' + scoreNum + ' / ' + totalMarks + ' (' + pctScore + '%) | STEN ' + overallSten + '/10 | ' + band.label + '\n' +
+    'Answered: ' + answeredCount + '/' + totalMarks + ' | Submission: ' + submissionType + ' | ' + retakeLabel + '\n' +
+    'Time Taken: ' + timeTakenStr + ' | Completed At: ' + endIst + '\n' +
+    'Tab-Switch Warnings: ' + tabWarnings + '\n\n' +
+    (plainSections ? ('Section Breakdown:\n' + plainSections + '\n\n') : '') +
+    'Cumulative Progress: ' + progress.completedCount + '/3 Tests Completed | Combined Score: ' + progress.totalEarned + '/90 (' + progress.overallOutOf90Pct + '%)\n' +
+    'Master Sheet: ' + ss.getUrl();
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #065f46 0%, #001A9C 100%)',
+    'Evaluation & Score Alert • Completed',
+    cand.Full_Name + ' — ' + scoreNum + '/' + totalMarks + ' (' + pctScore + '%)',
+    assessmentName + ' • Paper: ' + setLabel + ' • Completed ' + endIst,
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  return dispatchAdminEmail(ss, {
+    alertEmail: payload.alertEmail,
+    alertType: 'EVALUATION_COMPLETED',
+    candidateId: cand.Candidate_ID,
+    candidateName: cand.Full_Name,
+    candidateEmail: cand.Primary_Email,
+    assessmentId: assessmentId,
+    assessmentName: assessmentName,
+    setCode: setCode,
+    score: scoreNum,
+    totalMarks: totalMarks,
+    percentage: pctScore,
+    subject: subject,
+    plainBody: plainBody,
+    htmlBody: htmlBody,
+    details: 'Completed ' + assessmentName + ' (' + setLabel + ') — Score: ' + scoreNum + '/' + totalMarks + ' (' + pctScore + '%)'
+  });
+}
+
+/**
+ * ALERT 3B: VIDEO PROFILE SUBMISSION & EVALUATION REVIEW ALERT
+ * Safe to invoke directly from Apps Script editor (uses sample video review if called with no args).
+ */
+function sendVideoEvaluationAlertEmail(ss, evalInfo) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  if (!evalInfo || typeof evalInfo !== 'object') {
+    var sampleCand = getDefaultSampleCandidate();
+    evalInfo = {
+      mode: 'EVALUATED',
+      candidateId: sampleCand.Candidate_ID,
+      candidate: sampleCand,
+      videoId: 'VID_SAMPLE_001',
+      videoTitle: 'Distributed Systems Architecture Overview (Sample Pitch)',
+      videoUrl: 'https://drive.google.com/file/d/sample-video-preview/view',
+      status: 'REVIEWED',
+      reviewedBy: 'ADM_001 (Poojasri)',
+      comments: 'Excellent clarity, structured STAR articulation, and concise delivery within 2 minutes.'
+    };
+  }
+  var cand = resolveCandidateForAlert(ss, evalInfo.candidateId, evalInfo.candidate);
+  var isEvaluated = evalInfo.mode === 'EVALUATED';
+  var badge = isEvaluated ? 'Evaluation Completed Alert • Video' : 'Video Submission Ready for Evaluation';
+  var subject = isEvaluated
+    ? ('[TRUSTGRID.AI] Evaluation Alert: ' + cand.Full_Name + ' — Video ' + evalInfo.status)
+    : ('[TRUSTGRID.AI] Video Submitted for Evaluation: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ')');
+
+  var bodyHtml = '<h3 style="margin:0 0 10px; font-size:14px; color:#001A9C; text-transform:uppercase; letter-spacing:0.6px;">Candidate & Video Evaluation Details</h3>' +
+    buildKeyValueRows([
+      ['Candidate Name', '<strong>' + escapeHtml(cand.Full_Name) + '</strong> (' + escapeHtml(cand.Candidate_ID) + ')'],
+      ['Email & Mobile', escapeHtml(cand.Primary_Email) + ' &bull; ' + escapeHtml(cand.Mobile_Number)],
+      ['College & Department', escapeHtml(cand.College_Name) + ' — ' + escapeHtml(cand.Department)],
+      ['Video Title', escapeHtml(evalInfo.videoTitle || 'Candidate Video Profile')],
+      ['Video URL', evalInfo.videoUrl ? ('<a href="' + escapeHtml(evalInfo.videoUrl) + '" style="color:#001A9C;">' + escapeHtml(evalInfo.videoUrl) + '</a>') : 'N/A'],
+      ['Evaluation Status', '<strong>' + escapeHtml(evalInfo.status || 'PENDING') + '</strong>'],
+      ['Reviewed By', escapeHtml(evalInfo.reviewedBy || 'Awaiting Evaluator')],
+      ['Evaluation Comments', escapeHtml(evalInfo.comments || 'N/A')],
+      ['Timestamp', escapeHtml(formatIstTimestamp(new Date()))]
+    ]);
+
+  var plainBody = 'TRUSTGRID.AI - EVALUATION ALERT\n' +
+    'Candidate: ' + cand.Full_Name + ' (' + cand.Candidate_ID + ')\n' +
+    'Video: ' + (evalInfo.videoTitle || 'Video Profile') + '\n' +
+    'URL: ' + (evalInfo.videoUrl || 'N/A') + '\n' +
+    'Status: ' + (evalInfo.status || '') + '\n' +
+    'Reviewer: ' + (evalInfo.reviewedBy || 'N/A') + '\n' +
+    'Comments: ' + (evalInfo.comments || 'N/A') + '\n' +
+    'Master Sheet: ' + ss.getUrl();
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #4338ca 0%, #001A9C 100%)',
+    badge,
+    cand.Full_Name + ' — ' + (evalInfo.status || 'Video Evaluation'),
+    (evalInfo.videoTitle || 'AI Video Profile') + ' • ' + formatIstTimestamp(new Date()),
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  return dispatchAdminEmail(ss, {
+    alertEmail: evalInfo.alertEmail,
+    alertType: 'VIDEO_EVALUATION',
+    candidateId: cand.Candidate_ID,
+    candidateName: cand.Full_Name,
+    candidateEmail: cand.Primary_Email,
+    assessmentName: 'Video Evaluation: ' + (evalInfo.videoTitle || 'Video Profile'),
+    subject: subject,
+    plainBody: plainBody,
+    htmlBody: htmlBody,
+    details: 'Video status: ' + evalInfo.status + (evalInfo.comments ? (' — ' + evalInfo.comments) : '')
+  });
+}
+
+function sendCustomEvaluationAlertEmail(ss, payload) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  if (!payload || typeof payload !== 'object') {
+    var sampleCand = getDefaultSampleCandidate();
+    payload = {
+      candidateId: sampleCand.Candidate_ID,
+      candidate: sampleCand,
+      evaluationTitle: 'Candidate Evaluation Summary (Sample)',
+      scoreSummary: '26/30 (87%) — Recommended',
+      evaluatorId: 'ADM_001 (Poojasri)',
+      feedback: 'Strong analytical clarity and structured communication.'
+    };
+  }
+  var cand = resolveCandidateForAlert(ss, payload.candidateId, payload.candidate);
+  var evalTitle = payload.evaluationTitle || 'Candidate Evaluation Completed';
+  var subject = '[TRUSTGRID.AI] Evaluation Alert: ' + cand.Full_Name + ' — ' + evalTitle;
+  var bodyHtml = buildKeyValueRows([
+    ['Candidate', escapeHtml(cand.Full_Name) + ' (' + escapeHtml(cand.Candidate_ID) + ')'],
+    ['Email', escapeHtml(cand.Primary_Email)],
+    ['Evaluation', escapeHtml(evalTitle)],
+    ['Score / Decision', escapeHtml(payload.scoreSummary || payload.recommendation || 'Completed')],
+    ['Evaluator', escapeHtml(payload.evaluatorId || 'ADM_001')],
+    ['Feedback', escapeHtml(payload.feedback || payload.comments || 'N/A')],
+    ['Timestamp', escapeHtml(formatIstTimestamp(new Date()))]
+  ]);
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #0f766e 0%, #001A9C 100%)',
+    'Evaluation Alert',
+    cand.Full_Name + ' — ' + evalTitle,
+    formatIstTimestamp(new Date()),
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  return dispatchAdminEmail(ss, {
+    alertEmail: payload.alertEmail,
+    alertType: 'EVALUATION_COMPLETED',
+    candidateId: cand.Candidate_ID,
+    candidateName: cand.Full_Name,
+    candidateEmail: cand.Primary_Email,
+    assessmentName: evalTitle,
+    subject: subject,
+    plainBody: 'Evaluation Alert for ' + cand.Full_Name + ': ' + evalTitle + ' — ' + (payload.scoreSummary || '') + '\n' + (payload.feedback || ''),
+    htmlBody: htmlBody,
+    details: evalTitle
+  });
+}
+
+/**
+ * TEST & AUTHORIZATION UTILITY
+ * Run testAdminEmailAlerts() once from Apps Script editor to authorize MailApp
+ * and verify instant delivery to poojasri.trustgrid@gmail.com.
+ */
+function sendTestAdminEmailAlert(ss, recipientEmail) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  var target = getAdminAlertEmail({ alertEmail: recipientEmail });
+  var subject = '[TRUSTGRID.AI] Alert System Verification — Active for ' + target;
+  var bodyHtml = '' +
+    '<p style="font-size:14px; line-height:1.6; color:#334155; margin-top:0;">Your automated TRUSTGRID.AI email alert system is <strong>LIVE &amp; VERIFIED</strong>. All user events will now be emailed directly to <strong>' + escapeHtml(target) + '</strong>:</p>' +
+    buildKeyValueRows([
+      ['1. Registration Alert', 'Fires instantly when any candidate registers (personal, college, 10th/12th, CGPA, entrance exams).'],
+      ['2. Exam Taking Alert', 'Fires the moment a candidate starts any assessment (includes Test Name & Paper Set: SET A / B / C).'],
+      ['3. Evaluation & Score Alert', 'Fires immediately once completed (includes Final Score, %, STEN, Test Name, Paper Set, Section Breakdown, All-3-Test Standing & Q1-Q30 Answer Audit).'],
+      ['4. Video Evaluation Alert', 'Fires on video profile submission and admin evaluation reviews.'],
+      ['Connected Spreadsheet', '<code>' + escapeHtml(ss.getId()) + '</code>'],
+      ['Verified At', escapeHtml(formatIstTimestamp(new Date()))]
+    ]);
+
+  var htmlBody = buildEmailWrapper(
+    'linear-gradient(135deg, #001A9C 0%, #059669 100%)',
+    'Alert Engine Active',
+    'TRUSTGRID.AI Email Alerts Verified',
+    'All Registration, Exam Taking, and Evaluation alerts will be delivered to ' + target,
+    bodyHtml,
+    ss.getUrl()
+  );
+
+  var res = dispatchAdminEmail(ss, {
+    alertEmail: target,
+    alertType: 'TEST_ALERT',
+    candidateId: 'SYSTEM_TEST',
+    candidateName: 'Alert Verification Test',
+    candidateEmail: target,
+    subject: subject,
+    plainBody: 'TRUSTGRID.AI Email Alert System is ACTIVE and verified for ' + target + ' at ' + formatIstTimestamp(new Date()),
+    htmlBody: htmlBody,
+    details: 'Manual verification email triggered'
+  });
+
+  return {
+    recipient: res.recipient,
+    deliveryStatus: res.deliveryStatus,
+    remainingDailyQuota: (function() { try { return MailApp.getRemainingDailyQuota(); } catch (e) { return null; } })(),
+    message: res.deliveryStatus === 'SENT'
+      ? ('Test alert email delivered successfully to ' + res.recipient + '!')
+      : ('Failed to send email: ' + res.error)
+  };
+}
+
+/**
+ * SEND ALL 6 FULL-FIDELITY TEST ALERT MAILS (ZERO DB POLLUTION)
+ * Sends one live preview of EVERY alert type & EVERY test/set to poojasri.trustgrid@gmail.com:
+ *   1. Registration Alert (Personal, College, 10th/12th, CGPA, GATE)
+ *   2. Exam Taking Alert (Assessment 1: Aptitude — SET A Started)
+ *   3. Evaluation & Score Alert — Assessment 1: Aptitude (SET A)
+ *   4. Evaluation & Score Alert — Assessment 2: Test of Comprehension (SET B)
+ *   5. Evaluation & Score Alert — Assessment 3: Emotional Intelligence & SJT (SET C)
+ *   6. Video Profile Evaluation Alert (Reviewed & Evaluated)
+ */
+function sendAllTestAdminEmails(ss, recipientEmail) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+  var target = getAdminAlertEmail({ alertEmail: recipientEmail });
+  var nowIso = new Date().toISOString();
+  var startAptIso = new Date(Date.now() - 22 * 60 * 1000).toISOString();
+  var deadlineIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+  var sampleCandidate = {
+    Candidate_ID: 'CAN_SAMPLE_001',
+    Registration_Date: nowIso,
+    Full_Name: 'Aarav Sharma (Sample Test Alert)',
+    Primary_Email: 'aarav.sharma.sample@college.edu',
+    Secondary_Email: 'aarav.alt@gmail.com',
+    Email: 'aarav.sharma.sample@college.edu',
+    Mobile_Number: '+91 98765 43210',
+    WhatsApp_Number: '+91 98765 43210',
+    Date_of_Birth: '2004-05-14',
+    Gender: 'MALE',
+    College_Name: 'National Institute of Technology',
+    Department: 'Computer Science & Engineering',
+    Degree: 'B.Tech',
+    Academic_Year: '4th Year',
+    Current_Semester: 'Semester 7',
+    College_ID_Number: 'NIT-2022-CS-041',
+    Registration_Status: 'APPROVED',
+    Profile_Status: 'PROFILE_COMPLETED'
+  };
+
+  var results = [];
+
+  // 1. Registration Alert
+  var r1 = sendRegistrationAlertEmail(ss, sampleCandidate, {
+    alertEmail: target,
+    registrationSource: 'SAMPLE_TEST_ALERT_SUITE',
+    academicSummary: {
+      overallCGPA: 9.14,
+      percentage10th: 95,
+      maths10th: 98,
+      science10th: 94,
+      english10th: 92,
+      percentage12th: 94,
+      maths12th: 97,
+      physics12th: 95,
+      chemistry12th: 91,
+      english12th: 90
+    },
+    entranceExams: [
+      { Examination_Name: 'JEE_MAIN', Examination_Year: '2022', Percentile: 99.12, Rank: 8420 },
+      { Examination_Name: 'GATE', Examination_Year: '2026', Score: 815, Percentile: 99.45, Rank: 218 }
+    ]
+  });
+  results.push({ step: '1. Registration Alert', status: r1.deliveryStatus, error: r1.error });
+
+  // 2. Exam Taking Alert (Assessment 1 — SET A)
+  var r2 = sendExamStartedAlertEmail(ss, {
+    Attempt_ID: 'ATT_SAMPLE_APT_01',
+    Candidate_ID: sampleCandidate.Candidate_ID,
+    Assessment_ID: 'ASM_APTITUDE',
+    Set_Code: 'SET_A',
+    Start_Timestamp: nowIso,
+    End_Timestamp_Deadline: deadlineIso,
+    Duration_Seconds: 1800,
+    Total_Questions: 30,
+    Total_Marks: 30,
+    Retake_Number: 0
+  }, {
+    alertEmail: target,
+    candidate: sampleCandidate,
+    assessmentName: 'Assessment 1: Aptitude Assessment',
+    setCode: 'SET_A',
+    durationMinutes: 30
+  });
+  results.push({ step: '2. Exam Taking Alert (Aptitude • SET A)', status: r2.deliveryStatus, error: r2.error });
+
+  function makeSampleQuestions(prefix, sections) {
+    var list = [];
+    for (var i = 0; i < 30; i++) {
+      var isCorrect = i < 26;
+      var sec = sections[i % sections.length];
+      list.push({
+        number: i + 1,
+        questionId: prefix + '_' + String(i + 1).padStart(2, '0'),
+        sectionName: sec,
+        selectedAnswer: isCorrect ? 'A' : (i === 29 ? '-' : 'B'),
+        correctAnswer: 'A',
+        isCorrect: isCorrect,
+        marksAwarded: isCorrect ? 1 : 0
+      });
+    }
+    return list;
+  }
+
+  // 3. Evaluation & Score Alert — Assessment 1: Aptitude (SET A)
+  var r3 = sendExamCompletedEvaluationAlertEmail(ss, {
+    alertEmail: target,
+    attemptId: 'ATT_SAMPLE_APT_01',
+    candidateId: sampleCandidate.Candidate_ID,
+    candidate: sampleCandidate,
+    assessmentId: 'ASM_APTITUDE',
+    assessmentName: 'Assessment 1: Aptitude Assessment',
+    setCode: 'SET_A',
+    retakeNumber: 0,
+    submissionType: 'MANUAL',
+    startTimestamp: startAptIso,
+    endTimestamp: nowIso,
+    durationMinutes: 30,
+    timeTakenSeconds: 1320,
+    totalQuestions: 30,
+    answeredQuestions: 29,
+    unansweredQuestions: 1,
+    score: 26,
+    totalMarks: 30,
+    percentageScore: 87,
+    sectionResults: [
+      { sectionName: 'Quantitative Aptitude', totalQuestions: 10, correctAnswers: 9, score: 9 },
+      { sectionName: 'Logical & Analytical Reasoning', totalQuestions: 10, correctAnswers: 9, score: 9 },
+      { sectionName: 'Verbal & Data Interpretation', totalQuestions: 10, correctAnswers: 8, score: 8 }
+    ],
+    strengths: [
+      'Robust quantitative reasoning and systematic problem decomposition',
+      'Strong inductive and deductive logical accuracy under timed constraints'
+    ],
+    developmentAreas: [
+      'Accelerate speed on multi-tier data interpretation matrices'
+    ],
+    questionBreakdown: makeSampleQuestions('APT_A', ['Quantitative Aptitude', 'Logical Reasoning', 'Data Interpretation']),
+    allModulesSummary: [
+      { assessmentId: 'ASM_APTITUDE', assessmentName: 'Assessment 1: Aptitude Assessment', status: 'COMPLETED', setCode: 'SET_A', score: 26, totalMarks: 30, percentage: 87 },
+      { assessmentId: 'ASM_COMPREHENSION', assessmentName: 'Assessment 2: Test of Comprehension', status: 'NOT_TAKEN', setCode: '-', score: null, totalMarks: 30, percentage: null },
+      { assessmentId: 'ASM_EI_SITUATIONAL', assessmentName: 'Assessment 3: Emotional Intelligence & Situational Reaction', status: 'NOT_TAKEN', setCode: '-', score: null, totalMarks: 30, percentage: null }
+    ],
+    tabSwitchWarnings: 0
+  });
+  results.push({ step: '3. Test 1 Completed & Evaluated (Aptitude • SET A • 26/30)', status: r3.deliveryStatus, error: r3.error });
+
+  // 4. Evaluation & Score Alert — Assessment 2: Test of Comprehension (SET B)
+  var r4 = sendExamCompletedEvaluationAlertEmail(ss, {
+    alertEmail: target,
+    attemptId: 'ATT_SAMPLE_CMP_02',
+    candidateId: sampleCandidate.Candidate_ID,
+    candidate: sampleCandidate,
+    assessmentId: 'ASM_COMPREHENSION',
+    assessmentName: 'Assessment 2: Test of Comprehension',
+    setCode: 'SET_B',
+    retakeNumber: 0,
+    submissionType: 'MANUAL',
+    startTimestamp: startAptIso,
+    endTimestamp: nowIso,
+    durationMinutes: 30,
+    timeTakenSeconds: 1510,
+    totalQuestions: 30,
+    answeredQuestions: 30,
+    unansweredQuestions: 0,
+    score: 25,
+    totalMarks: 30,
+    percentageScore: 83,
+    sectionResults: [
+      { sectionName: 'Passage 1 (Inference & Main Idea)', totalQuestions: 10, correctAnswers: 9, score: 9 },
+      { sectionName: 'Passage 2 (Critical Analysis)', totalQuestions: 10, correctAnswers: 8, score: 8 },
+      { sectionName: 'Passage 3 (Vocabulary & Synthesis)', totalQuestions: 10, correctAnswers: 8, score: 8 }
+    ],
+    strengths: [
+      'High textual synthesis across 1,500+ word technical passages',
+      'Accurate contextual inference and authorial tone detection'
+    ],
+    developmentAreas: [
+      'Refine pacing on dense sociotechnical counter-arguments'
+    ],
+    questionBreakdown: makeSampleQuestions('CMP_B', ['Passage 1', 'Passage 2', 'Passage 3']),
+    allModulesSummary: [
+      { assessmentId: 'ASM_APTITUDE', assessmentName: 'Assessment 1: Aptitude Assessment', status: 'COMPLETED', setCode: 'SET_A', score: 26, totalMarks: 30, percentage: 87 },
+      { assessmentId: 'ASM_COMPREHENSION', assessmentName: 'Assessment 2: Test of Comprehension', status: 'COMPLETED', setCode: 'SET_B', score: 25, totalMarks: 30, percentage: 83 },
+      { assessmentId: 'ASM_EI_SITUATIONAL', assessmentName: 'Assessment 3: Emotional Intelligence & Situational Reaction', status: 'NOT_TAKEN', setCode: '-', score: null, totalMarks: 30, percentage: null }
+    ],
+    tabSwitchWarnings: 1
+  });
+  results.push({ step: '4. Test 2 Completed & Evaluated (Comprehension • SET B • 25/30)', status: r4.deliveryStatus, error: r4.error });
+
+  // 5. Evaluation & Score Alert — Assessment 3: Emotional Intelligence & SJT (SET C)
+  var r5 = sendExamCompletedEvaluationAlertEmail(ss, {
+    alertEmail: target,
+    attemptId: 'ATT_SAMPLE_EI_03',
+    candidateId: sampleCandidate.Candidate_ID,
+    candidate: sampleCandidate,
+    assessmentId: 'ASM_EI_SITUATIONAL',
+    assessmentName: 'Assessment 3: Emotional Intelligence & Situational Reaction',
+    setCode: 'SET_C',
+    retakeNumber: 0,
+    submissionType: 'MANUAL',
+    startTimestamp: startAptIso,
+    endTimestamp: nowIso,
+    durationMinutes: 30,
+    timeTakenSeconds: 1185,
+    totalQuestions: 30,
+    answeredQuestions: 30,
+    unansweredQuestions: 0,
+    score: 27,
+    totalMarks: 30,
+    percentageScore: 90,
+    sectionResults: [
+      { sectionName: 'Empathy & Stakeholder Alignment', totalQuestions: 10, correctAnswers: 9, score: 9 },
+      { sectionName: 'Conflict De-escalation & Teamwork', totalQuestions: 10, correctAnswers: 9, score: 9 },
+      { sectionName: 'Ethical Judgment & Ownership', totalQuestions: 10, correctAnswers: 9, score: 9 }
+    ],
+    strengths: [
+      'High emotional self-regulation and constructive conflict resolution',
+      'Strong ethical ownership and cross-functional communication'
+    ],
+    developmentAreas: [
+      'Continue documenting architectural trade-offs asynchronously'
+    ],
+    questionBreakdown: makeSampleQuestions('EI_C', ['Empathy', 'Conflict De-escalation', 'Ethical Judgment']),
+    allModulesSummary: [
+      { assessmentId: 'ASM_APTITUDE', assessmentName: 'Assessment 1: Aptitude Assessment', status: 'COMPLETED', setCode: 'SET_A', score: 26, totalMarks: 30, percentage: 87 },
+      { assessmentId: 'ASM_COMPREHENSION', assessmentName: 'Assessment 2: Test of Comprehension', status: 'COMPLETED', setCode: 'SET_B', score: 25, totalMarks: 30, percentage: 83 },
+      { assessmentId: 'ASM_EI_SITUATIONAL', assessmentName: 'Assessment 3: Emotional Intelligence & Situational Reaction', status: 'COMPLETED', setCode: 'SET_C', score: 27, totalMarks: 30, percentage: 90 }
+    ],
+    tabSwitchWarnings: 0
+  });
+  results.push({ step: '5. Test 3 Completed & Evaluated (EI & SJT • SET C • 27/30 • Total 78/90)', status: r5.deliveryStatus, error: r5.error });
+
+  // 6. Video Profile Evaluation Alert
+  var r6 = sendVideoEvaluationAlertEmail(ss, {
+    mode: 'EVALUATED',
+    candidateId: sampleCandidate.Candidate_ID,
+    candidate: sampleCandidate,
+    videoId: 'VID_SAMPLE_001',
+    videoTitle: 'Distributed Systems Architecture Overview (Sample Pitch)',
+    videoUrl: 'https://drive.google.com/file/d/sample-video-preview/view',
+    status: 'REVIEWED',
+    reviewedBy: 'ADM_001 (Poojasri)',
+    comments: 'Excellent clarity, structured STAR articulation, and concise delivery within 2 minutes.',
+    alertEmail: target
+  });
+  results.push({ step: '6. Video Profile Evaluation Alert (REVIEWED)', status: r6.deliveryStatus, error: r6.error });
+
+  var sentCount = 0;
+  for (var idx = 0; idx < results.length; idx++) {
+    if (results[idx].status === 'SENT') sentCount++;
+  }
+
+  return {
+    recipient: target,
+    sentCount: sentCount,
+    totalCount: results.length,
+    results: results,
+    remainingDailyQuota: (function() { try { return MailApp.getRemainingDailyQuota(); } catch (e) { return null; } })(),
+    message: sentCount === results.length
+      ? ('All ' + sentCount + '/' + results.length + ' test alert emails delivered to ' + target + '!')
+      : ('Delivered ' + sentCount + '/' + results.length + ' emails. Check MailApp permissions or quota for failures.')
+  };
+}
+
+function testAdminEmailAlerts() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureDatabaseSheets(ss);
+  var result = sendAllTestAdminEmails(ss, ADMIN_ALERT_EMAIL);
+  Logger.log(JSON.stringify(result));
+  return result;
 }

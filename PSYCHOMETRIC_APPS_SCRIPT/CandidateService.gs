@@ -57,6 +57,10 @@ var CandidateService = {
 
     DatabaseService.insert(CONFIG.SHEETS.CANDIDATES, newCandidate);
 
+    try {
+      EmailService.sendAdminRegistrationAlert(newCandidate);
+    } catch (e) {}
+
     AuditService.logEvent(
       candidateData.Organization_ID,
       creatorUserId || candidateId,

@@ -27,7 +27,9 @@ import {
   AdminUser,
   SystemConfiguration,
   SystemAuditLog,
-  QuestionSetCode
+  QuestionSetCode,
+  EmailAlertRecord,
+  EmailAlertType
 } from '../types';
 import {
   INITIAL_CANDIDATES,
@@ -42,7 +44,7 @@ import {
   INITIAL_ATTEMPTS,
   INITIAL_QUESTIONS
 } from '../data/initialSeedData';
-import { GOOGLE_APPS_SCRIPT_URL, GOOGLE_SPREADSHEET_ID } from '../config';
+import { GOOGLE_APPS_SCRIPT_URL, GOOGLE_SPREADSHEET_ID, ADMIN_ALERT_EMAIL } from '../config';
 import { ScoringEngine } from './scoringEngine';
 
 const STORAGE_KEYS = {
@@ -60,6 +62,7 @@ const STORAGE_KEYS = {
   ADMIN_USERS: 'tg_db_12_admin_users_v5',
   CONFIG: 'tg_db_13_config_v5',
   AUDIT_LOGS: 'tg_db_14_audit_logs_v5',
+  EMAIL_ALERTS: 'tg_db_15_email_alerts_v5',
   ACTIVE_SESSION: 'tg_active_session_v5',
   CONSENTS: 'tg_consents_v5',
   GAS_CONFIG: 'tg_gas_config_v5',
@@ -135,16 +138,40 @@ export const ApiService = {
     saveStorage(STORAGE_KEYS.GAS_CONFIG, config);
   },
 
+  sanitizeForGas(value: any): any {
+    if (typeof value === 'string') {
+      if (value.startsWith('data:') && value.length > 1000) {
+        return '[Uploaded Base64 File Attached Locally]';
+      }
+      if (value.length > 45000) {
+        return value.slice(0, 45000) + '... [truncated]';
+      }
+      return value;
+    }
+    if (Array.isArray(value)) {
+      return value.map(item => this.sanitizeForGas(item));
+    }
+    if (value && typeof value === 'object') {
+      const clean: Record<string, any> = {};
+      for (const k of Object.keys(value)) {
+        clean[k] = this.sanitizeForGas(value[k]);
+      }
+      return clean;
+    }
+    return value;
+  },
+
   async syncToGas(action: string, payload: any): Promise<void> {
     const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
     if (!targetUrl) return;
 
     try {
+      const sanitizedPayload = this.sanitizeForGas(payload);
       await fetch(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         mode: 'no-cors',
-        body: JSON.stringify({ action, ...payload })
+        body: JSON.stringify({ action, ...sanitizedPayload })
       });
       console.log(`[GAS Sync] Dispatched ${action} to Google Apps Script`);
     } catch (err) {
@@ -223,6 +250,178 @@ export const ApiService = {
 
   getAuditLogs(): SystemAuditLog[] {
     return loadStorage<SystemAuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, []);
+  },
+
+  // ==========================================
+  // EMAIL ALERT ENGINE & TELEMETRY (DB_15_Email_Alerts)
+  // ==========================================
+  getAdminAlertEmail(): string {
+    return ADMIN_ALERT_EMAIL;
+  },
+
+  getEmailAlerts(): EmailAlertRecord[] {
+    return loadStorage<EmailAlertRecord[]>(STORAGE_KEYS.EMAIL_ALERTS, []);
+  },
+
+  recordEmailAlert(input: {
+    Alert_Type: EmailAlertType;
+    Candidate_ID: string;
+    Candidate_Name: string;
+    Candidate_Email?: string;
+    Assessment_ID?: string;
+    Assessment_Name?: string;
+    Set_Code?: string;
+    Score_Summary?: string;
+    Subject: string;
+    Delivery_Status?: 'DISPATCHED' | 'SENT' | 'FAILED';
+    Details: string;
+    Recipient_Email?: string;
+  }): EmailAlertRecord {
+    const alerts = this.getEmailAlerts();
+    const record: EmailAlertRecord = {
+      Alert_ID: `ALR_${Date.now()}_${Math.random().toString(36).substr(2, 5).toUpperCase()}`,
+      Alert_Type: input.Alert_Type,
+      Recipient_Email: input.Recipient_Email || ADMIN_ALERT_EMAIL,
+      Candidate_ID: input.Candidate_ID,
+      Candidate_Name: input.Candidate_Name,
+      Candidate_Email: input.Candidate_Email || '',
+      Assessment_ID: input.Assessment_ID || '',
+      Assessment_Name: input.Assessment_Name || '',
+      Set_Code: input.Set_Code || '',
+      Score_Summary: input.Score_Summary || '',
+      Subject: input.Subject,
+      Delivery_Status: input.Delivery_Status || 'DISPATCHED',
+      Details: input.Details,
+      Timestamp: new Date().toISOString()
+    };
+    alerts.unshift(record);
+    saveStorage(STORAGE_KEYS.EMAIL_ALERTS, alerts.slice(0, 200));
+    return record;
+  },
+
+  async pullEmailAlertsFromGas(): Promise<{ success: boolean; count: number }> {
+    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
+    if (!targetUrl || typeof window === 'undefined') return { success: false, count: 0 };
+
+    try {
+      const sep = targetUrl.includes('?') ? '&' : '?';
+      const resp = await fetch(`${targetUrl}${sep}action=getEmailAlerts`);
+      if (!resp.ok) return { success: false, count: 0 };
+      const json = await resp.json();
+      if (json && json.success && Array.isArray(json.data)) {
+        const local = this.getEmailAlerts();
+        const remoteMapped: EmailAlertRecord[] = json.data.map((r: any) => ({
+          Alert_ID: r.Alert_ID || `ALR_GAS_${Math.random().toString(36).substr(2, 6)}`,
+          Alert_Type: (r.Alert_Type || 'TEST_ALERT') as EmailAlertType,
+          Recipient_Email: r.Recipient_Email || ADMIN_ALERT_EMAIL,
+          Candidate_ID: r.Candidate_ID || '',
+          Candidate_Name: r.Candidate_Name || '',
+          Candidate_Email: r.Candidate_Email || '',
+          Assessment_ID: r.Assessment_ID || '',
+          Assessment_Name: r.Assessment_Name || '',
+          Set_Code: r.Set_Code || '',
+          Score_Summary: r.Score !== '' && r.Score !== undefined ? `${r.Score}/${r.Total_Marks || 30} (${r.Percentage || 0}%)` : '',
+          Subject: r.Subject || '',
+          Delivery_Status: (r.Delivery_Status === 'SENT' || r.Delivery_Status === 'FAILED') ? r.Delivery_Status : 'DISPATCHED',
+          Details: r.Details || '',
+          Timestamp: r.Timestamp_IST || new Date().toISOString()
+        })).reverse();
+
+        const mergedMap = new Map<string, EmailAlertRecord>();
+        remoteMapped.forEach(item => mergedMap.set(item.Alert_ID, item));
+        local.forEach(item => {
+          if (!mergedMap.has(item.Alert_ID)) mergedMap.set(item.Alert_ID, item);
+        });
+        const merged = Array.from(mergedMap.values()).slice(0, 200);
+        saveStorage(STORAGE_KEYS.EMAIL_ALERTS, merged);
+        return { success: true, count: remoteMapped.length };
+      }
+      return { success: false, count: 0 };
+    } catch (err) {
+      console.warn('[GAS Pull] Failed to pull email alerts:', err);
+      return { success: false, count: 0 };
+    }
+  },
+
+  async sendAllTestEmailAlerts(recipientEmail: string = ADMIN_ALERT_EMAIL): Promise<{ success: boolean; message: string; results?: any[] }> {
+    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
+    if (!targetUrl) {
+      return { success: false, message: 'Google Apps Script Web App URL is not configured.' };
+    }
+
+    try {
+      const sep = targetUrl.includes('?') ? '&' : '?';
+      const resp = await fetch(`${targetUrl}${sep}action=sendAllTestEmails&recipientEmail=${encodeURIComponent(recipientEmail)}`);
+      const json = await resp.json();
+      if (json && json.success && json.data) {
+        const results = Array.isArray(json.data.results) ? json.data.results : [];
+        const sentCount = Number(json.data.sentCount) || 0;
+        const totalCount = Number(json.data.totalCount) || results.length;
+        this.recordEmailAlert({
+          Alert_Type: 'TEST_ALERT',
+          Candidate_ID: 'SYSTEM_TEST_SUITE',
+          Candidate_Name: 'All 6 Test Alert Mails',
+          Candidate_Email: recipientEmail,
+          Recipient_Email: recipientEmail,
+          Score_Summary: `${sentCount}/${totalCount} Sent`,
+          Subject: `[TRUSTGRID.AI] Full Test Suite (${sentCount}/${totalCount} Alert Emails)`,
+          Delivery_Status: sentCount === totalCount && totalCount > 0 ? 'SENT' : 'FAILED',
+          Details: json.data.message || `Dispatched ${sentCount}/${totalCount} test alert emails to ${recipientEmail}`
+        });
+        return {
+          success: sentCount > 0 && sentCount === totalCount,
+          message: json.data.message || `Sent ${sentCount}/${totalCount} test alert emails to ${recipientEmail}!`,
+          results
+        };
+      }
+      return {
+        success: false,
+        message: json?.message || 'Please redeploy the updated AllInOneCode.gs (v5.1.0) as a New Version in Google Apps Script to enable Send All 6 Test Mails.'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: `Could not reach Apps Script backend (${err?.message || 'Network error'}). Ensure AllInOneCode.gs is deployed as a New Version.`
+      };
+    }
+  },
+
+  async sendTestEmailAlert(recipientEmail: string = ADMIN_ALERT_EMAIL): Promise<{ success: boolean; message: string }> {
+    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
+    if (!targetUrl) {
+      return { success: false, message: 'Google Apps Script Web App URL is not configured.' };
+    }
+
+    try {
+      const sep = targetUrl.includes('?') ? '&' : '?';
+      const resp = await fetch(`${targetUrl}${sep}action=testEmailAlert&recipientEmail=${encodeURIComponent(recipientEmail)}`);
+      const json = await resp.json();
+      if (json && json.success) {
+        this.recordEmailAlert({
+          Alert_Type: 'TEST_ALERT',
+          Candidate_ID: 'SYSTEM_TEST',
+          Candidate_Name: 'Alert Verification Test',
+          Candidate_Email: recipientEmail,
+          Recipient_Email: recipientEmail,
+          Subject: `[TRUSTGRID.AI] Alert System Verification — Active for ${recipientEmail}`,
+          Delivery_Status: json.data?.deliveryStatus === 'FAILED' ? 'FAILED' : 'SENT',
+          Details: json.data?.message || `Verification email sent to ${recipientEmail}`
+        });
+        return {
+          success: json.data?.deliveryStatus !== 'FAILED',
+          message: json.data?.message || `Test alert email sent to ${recipientEmail}!`
+        };
+      }
+      return {
+        success: false,
+        message: json?.message || 'Backend did not recognize testEmailAlert. Please redeploy AllInOneCode.gs as a New Version in Google Apps Script.'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: `Could not reach Apps Script backend (${err?.message || 'Network error'}). Make sure AllInOneCode.gs is deployed as a New Version with MailApp authorized.`
+      };
+    }
   },
 
   // ==========================================
@@ -360,7 +559,15 @@ export const ApiService = {
     return this.getCandidates().find(c => c.Candidate_ID === id);
   },
 
-  createCandidate(data: Partial<Candidate>): Candidate {
+  createCandidate(
+    data: Partial<Candidate>,
+    options?: {
+      skipRegistrationSync?: boolean;
+      registrationSource?: string;
+      academicSummary?: any;
+      entranceExams?: EntranceExamRecord[];
+    }
+  ): Candidate {
     const candidates = this.getCandidates();
     const candidateId = `CAN_${new Date().getFullYear()}_${String(candidates.length + 1).padStart(3, '0')}`;
     const now = new Date().toISOString();
@@ -409,7 +616,24 @@ export const ApiService = {
     // Auto-create initial assignments for the 3 consolidated assessments
     this.autoAssignAssessments(newCandidate.Candidate_ID);
 
-    this.syncToGas('registerCandidate', { candidate: newCandidate });
+    if (!options?.skipRegistrationSync) {
+      this.syncToGas('registerCandidate', {
+        candidate: newCandidate,
+        alertEmail: ADMIN_ALERT_EMAIL,
+        sendAlert: true,
+        registrationSource: options?.registrationSource || 'CANDIDATE_REGISTRATION',
+        academicSummary: options?.academicSummary,
+        entranceExams: options?.entranceExams
+      });
+      this.recordEmailAlert({
+        Alert_Type: 'REGISTRATION',
+        Candidate_ID: newCandidate.Candidate_ID,
+        Candidate_Name: newCandidate.Full_Name,
+        Candidate_Email: newCandidate.Primary_Email,
+        Subject: `[TRUSTGRID.AI] New Registration Alert: ${newCandidate.Full_Name} (${newCandidate.Candidate_ID})`,
+        Details: `Registered from ${newCandidate.College_Name} (${newCandidate.Department}, ${newCandidate.Degree}) — Roll: ${newCandidate.College_ID_Number}`
+      });
+    }
     this.logAudit(candidateId, 'CANDIDATE', 'CANDIDATE_REGISTERED', 'CANDIDATE', candidateId, `Candidate ${newCandidate.Full_Name} registered.`);
 
     return newCandidate;
@@ -519,25 +743,28 @@ export const ApiService = {
       };
     }
 
-    // 1. Create Candidate Master Record
-    const newCand = this.createCandidate({
-      Full_Name: data.fullName.trim(),
-      Primary_Email: cleanEmail,
-      Email: cleanEmail,
-      Mobile_Number: data.mobile.trim(),
-      WhatsApp_Number: data.mobile.trim(),
-      Date_of_Birth: data.dob || '2004-01-01',
-      Gender: data.gender || 'PREFER_NOT_TO_SAY',
-      College_Name: data.collegeName.trim(),
-      Department: data.department.trim(),
-      Degree: data.degree.trim(),
-      Academic_Year: data.academicYear || '4th Year',
-      Current_Semester: data.currentSemester || 'Semester 7',
-      College_ID_Number: data.collegeIdNumber.trim(),
-      Registration_Status: 'APPROVED',
-      Profile_Status: 'PROFILE_COMPLETED',
-      Verification_Status: 'VERIFIED'
-    });
+    // 1. Create Candidate Master Record (defer sync until full academic & exam profile is assembled)
+    const newCand = this.createCandidate(
+      {
+        Full_Name: data.fullName.trim(),
+        Primary_Email: cleanEmail,
+        Email: cleanEmail,
+        Mobile_Number: data.mobile.trim(),
+        WhatsApp_Number: data.mobile.trim(),
+        Date_of_Birth: data.dob || '2004-01-01',
+        Gender: data.gender || 'PREFER_NOT_TO_SAY',
+        College_Name: data.collegeName.trim(),
+        Department: data.department.trim(),
+        Degree: data.degree.trim(),
+        Academic_Year: data.academicYear || '4th Year',
+        Current_Semester: data.currentSemester || 'Semester 7',
+        College_ID_Number: data.collegeIdNumber.trim(),
+        Registration_Status: 'APPROVED',
+        Profile_Status: 'PROFILE_COMPLETED',
+        Verification_Status: 'VERIFIED'
+      },
+      { skipRegistrationSync: true }
+    );
 
     // 2. Save Academic Profile (10th M/S/E, 12th MPCE, College CGPA)
     const p10Maths = Number(data.maths10th) || 90;
@@ -553,7 +780,7 @@ export const ApiService = {
     const p12Total = Number(data.total12th) || (p12Maths + p12Phy + p12Chem + p12Eng + 90);
     const p12Perc = Number(data.percentage12th) || Math.round((p12Total / 500) * 100);
 
-    this.saveAcademicProfiles(newCand.Candidate_ID, {
+    const fullAcademicProfile: CandidateFullAcademicProfile = {
       sslc10: {
         schoolName: data.school10th?.trim() || 'Secondary High School',
         board: data.board10th?.trim() || 'CBSE',
@@ -571,6 +798,7 @@ export const ApiService = {
         mathsMarks: p12Maths,
         physicsMarks: p12Phy,
         chemistryMarks: p12Chem,
+        mpcGroupMarks: p12Maths + p12Phy + p12Chem,
         englishMarks: p12Eng,
         totalMarks: p12Total,
         percentage: p12Perc
@@ -579,20 +807,23 @@ export const ApiService = {
         collegeName: data.collegeName.trim(),
         degree: data.degree.trim(),
         department: data.department.trim(),
+        academicYear: data.academicYear || '4th Year',
         currentSemester: data.currentSemester || 'Semester 7',
         overallCGPA: Number(data.overallCGPA) || 8.5,
         backlogs: 0,
         arrearsHistory: 'NIL',
         semesters: [
-          { semester: 1, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' },
-          { semester: 2, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' },
-          { semester: 3, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' },
-          { semester: 4, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' },
-          { semester: 5, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' },
-          { semester: 6, gpa: Number(data.overallCGPA) || 8.5, credits: 24, status: 'CLEARED' }
+          { semesterNumber: 1, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 },
+          { semesterNumber: 2, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 },
+          { semesterNumber: 3, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 },
+          { semesterNumber: 4, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 },
+          { semesterNumber: 5, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 },
+          { semesterNumber: 6, marks: 850, maxMarks: 1000, cgpa: Number(data.overallCGPA) || 8.5 }
         ]
       }
-    });
+    };
+
+    this.saveAcademicProfiles(newCand.Candidate_ID, fullAcademicProfile);
 
     // 3. Save Entrance Exams (GATE, JEE, BITSAT, CAT, GMAT - All Optional)
     const entranceExams: EntranceExamRecord[] = [];
@@ -649,6 +880,36 @@ export const ApiService = {
     if (entranceExams.length > 0) {
       this.saveEntranceExams(newCand.Candidate_ID, entranceExams);
     }
+
+    // 3b. Sync complete candidate registration record & dispatch Registration Alert Email to Admin
+    this.syncToGas('registerCandidate', {
+      candidate: newCand,
+      alertEmail: ADMIN_ALERT_EMAIL,
+      sendAlert: true,
+      registrationSource: 'CANDIDATE_PORTAL_SIGNUP',
+      academicSummary: {
+        overallCGPA: fullAcademicProfile.college.overallCGPA,
+        percentage10th: fullAcademicProfile.sslc10.percentage,
+        maths10th: fullAcademicProfile.sslc10.mathsMarks,
+        science10th: fullAcademicProfile.sslc10.scienceMarks,
+        english10th: fullAcademicProfile.sslc10.englishMarks,
+        percentage12th: fullAcademicProfile.hsc12.percentage,
+        maths12th: fullAcademicProfile.hsc12.mathsMarks,
+        physics12th: fullAcademicProfile.hsc12.physicsMarks,
+        chemistry12th: fullAcademicProfile.hsc12.chemistryMarks,
+        english12th: fullAcademicProfile.hsc12.englishMarks
+      },
+      entranceExams
+    });
+
+    this.recordEmailAlert({
+      Alert_Type: 'REGISTRATION',
+      Candidate_ID: newCand.Candidate_ID,
+      Candidate_Name: newCand.Full_Name,
+      Candidate_Email: newCand.Primary_Email,
+      Subject: `[TRUSTGRID.AI] New Registration Alert: ${newCand.Full_Name} (${newCand.Candidate_ID})`,
+      Details: `Full Sign-Up completed — ${newCand.College_Name}, ${newCand.Department}, CGPA: ${fullAcademicProfile.college.overallCGPA}, 10th: ${p10Perc}%, 12th: ${p12Perc}%`
+    });
 
     // 4. Create Active Session
     const candidateUser: User = {
@@ -1268,20 +1529,24 @@ export const ApiService = {
     }
 
     const attempts = this.getAttempts();
-    const existing = attempts.find(a => a.Candidate_ID === candidateId && a.Assessment_ID === assessmentId);
+    const candidateAttempts = attempts.filter(a => a.Candidate_ID === candidateId && a.Assessment_ID === assessmentId);
+    const inProgressAttempt = [...candidateAttempts].reverse().find(a => a.Attempt_Status === 'IN_PROGRESS');
+    const latestAttempt = candidateAttempts[candidateAttempts.length - 1];
 
     // Enforce One-Attempt Rule unless retake authorized
-    const assignments = this.getAssignmentsForCandidate(candidateId);
-    let assign = assignments.find(a => a.Assessment_ID === assessmentId);
+    const allAssignments = this.getAssignments();
+    let assign = allAssignments.find(a => a.Candidate_ID === candidateId && a.Assessment_ID === assessmentId);
 
-    if (existing && existing.Attempt_Status === 'COMPLETED' && !assign?.Retake_Approved) {
+    if (inProgressAttempt) {
+      // Return existing in-progress attempt to preserve countdown deadline across refreshes
+      return inProgressAttempt;
+    }
+
+    if (latestAttempt && (latestAttempt.Attempt_Status === 'COMPLETED' || latestAttempt.Attempt_Status === 'TIME_EXPIRED') && !assign?.Retake_Approved) {
       throw new Error('This assessment has already been completed. Retakes require administrator authorization.');
     }
 
-    if (existing && existing.Attempt_Status === 'IN_PROGRESS') {
-      // Return existing attempt to preserve countdown deadline across refreshes
-      return existing;
-    }
+    const resolvedSetCode: QuestionSetCode = setCode || assign?.Set_Code || 'SET_A';
 
     // Auto-provision assignment if not yet created so candidate is never blocked
     if (!assign) {
@@ -1289,7 +1554,7 @@ export const ApiService = {
         Assignment_ID: `ASN_${Date.now()}_${Math.random().toString(36).substr(2, 4).toUpperCase()}`,
         Candidate_ID: candidateId,
         Assessment_ID: assessmentId,
-        Set_Code: setCode || 'SET_A',
+        Set_Code: resolvedSetCode,
         Scheduled_Date: new Date().toISOString().split('T')[0],
         Scheduled_Start_Time: '10:00',
         Duration_Minutes: durationMinutes,
@@ -1298,41 +1563,75 @@ export const ApiService = {
         Attempt_Allowed: 1,
         Retake_Approved: false
       };
-      assignments.push(assign);
-      saveStorage(STORAGE_KEYS.ASSIGNMENTS, assignments);
+      allAssignments.push(assign);
+      saveStorage(STORAGE_KEYS.ASSIGNMENTS, allAssignments);
     }
 
+    const effectiveDuration = assign.Duration_Minutes || durationMinutes;
     const now = new Date();
-    const deadline = new Date(now.getTime() + durationMinutes * 60 * 1000);
+    const deadline = new Date(now.getTime() + effectiveDuration * 60 * 1000);
     const attemptId = `ATT_${Date.now()}_${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
 
     const newAttempt: AssessmentAttempt = {
       Attempt_ID: attemptId,
       Candidate_ID: candidateId,
       Assessment_ID: assessmentId,
-      Set_Code: setCode || assign.Set_Code || 'SET_A',
+      Set_Code: resolvedSetCode,
       Start_Timestamp: now.toISOString(),
       End_Timestamp_Deadline: deadline.toISOString(),
-      Duration_Seconds: durationMinutes * 60,
+      Duration_Seconds: effectiveDuration * 60,
       Attempt_Status: 'IN_PROGRESS',
       Total_Questions: 30,
       Answered_Questions: 0,
       Score: 0,
       Total_Marks: 30,
       Submission_Type: 'MANUAL',
-      Retake_Number: existing ? existing.Retake_Number + 1 : 0
+      Retake_Number: latestAttempt ? (latestAttempt.Retake_Number || 0) + 1 : 0
     };
 
     attempts.push(newAttempt);
     saveStorage(STORAGE_KEYS.ATTEMPTS, attempts);
 
-    // Mark assignment in progress
+    // Mark assignment in progress and persist selected Set_Code
     if (assign) {
-      this.updateAssignment(assign.Assignment_ID, { Assignment_Status: 'IN_PROGRESS', Retake_Approved: false });
+      this.updateAssignment(assign.Assignment_ID, {
+        Assignment_Status: 'IN_PROGRESS',
+        Retake_Approved: false,
+        Set_Code: resolvedSetCode
+      });
     }
 
-    this.syncToGas('startAssessment', { attempt: newAttempt });
-    this.logAudit(candidateId, 'CANDIDATE', 'ASSESSMENT_STARTED', 'ATTEMPT', attemptId, `Candidate started ${assessmentId}`);
+    const candidate = this.getCandidateById(candidateId);
+    const assessment = this.getAssessmentMaster().find(a => a.Assessment_ID === assessmentId);
+    const assessmentName = assessment?.Assessment_Name || assessmentId;
+    const setLabel = resolvedSetCode.replace('_', ' ');
+
+    this.syncToGas('startAssessment', {
+      attempt: newAttempt,
+      candidate,
+      assessmentId,
+      assessmentName,
+      assessmentType: assessment?.Assessment_Type || '',
+      setCode: resolvedSetCode,
+      setLabel,
+      durationMinutes: effectiveDuration,
+      alertEmail: ADMIN_ALERT_EMAIL,
+      sendAlert: true
+    });
+
+    this.recordEmailAlert({
+      Alert_Type: 'EXAM_STARTED',
+      Candidate_ID: candidateId,
+      Candidate_Name: candidate?.Full_Name || candidateId,
+      Candidate_Email: candidate?.Primary_Email || candidate?.Email || '',
+      Assessment_ID: assessmentId,
+      Assessment_Name: assessmentName,
+      Set_Code: resolvedSetCode,
+      Subject: `[TRUSTGRID.AI] Exam Started Alert: ${candidate?.Full_Name || candidateId} — ${assessmentName} (${setLabel})`,
+      Details: `Started ${assessmentName} (${setLabel}) • Duration: ${effectiveDuration} mins • Attempt: ${newAttempt.Retake_Number > 0 ? `Retake #${newAttempt.Retake_Number}` : 'Attempt 1'}`
+    });
+
+    this.logAudit(candidateId, 'CANDIDATE', 'ASSESSMENT_STARTED', 'ATTEMPT', attemptId, `Candidate started ${assessmentName} (${setLabel})`);
 
     return newAttempt;
   },
@@ -1381,7 +1680,8 @@ export const ApiService = {
   // ==========================================
   submitAssessmentAttempt(
     attemptId: string,
-    submissionType: 'MANUAL' | 'AUTO_TIME_EXPIRED' | 'ADMIN_FORCE' = 'MANUAL'
+    submissionType: 'MANUAL' | 'AUTO_TIME_EXPIRED' | 'ADMIN_FORCE' = 'MANUAL',
+    meta?: { tabSwitchWarnings?: number }
   ): { attempt: AssessmentAttempt; calculation: any } {
     const attempts = this.getAttempts();
     const index = attempts.findIndex(a => a.Attempt_ID === attemptId);
@@ -1390,6 +1690,8 @@ export const ApiService = {
     const attempt = attempts[index];
     const candidateId = attempt.Candidate_ID;
     const assessmentId = attempt.Assessment_ID;
+    const activeSet: QuestionSetCode = attempt.Set_Code || 'SET_A';
+    const setLabel = activeSet.replace('_', ' ');
 
     // Load responses
     const responsesList = this.getResponsesForAttempt(attemptId);
@@ -1398,8 +1700,8 @@ export const ApiService = {
       respMap[r.Question_ID] = { selectedAnswer: r.Selected_Answer };
     });
 
-    // Load official questions
-    const questions = this.getQuestionBank(assessmentId);
+    // Load official questions for the EXACT paper set taken (SET_A, SET_B, or SET_C)
+    const questions = this.getQuestionBank(assessmentId, activeSet);
 
     // Run authoritative scoring engine
     const calculation = ScoringEngine.calculateAssessmentScore(
@@ -1410,10 +1712,25 @@ export const ApiService = {
       respMap
     );
 
+    // Guard against duplicate submission / duplicate email alerts
+    if (attempt.Attempt_Status === 'COMPLETED' || attempt.Attempt_Status === 'TIME_EXPIRED') {
+      return { attempt, calculation };
+    }
+
+    const endIso = new Date().toISOString();
+    const startMs = new Date(attempt.Start_Timestamp).getTime();
+    const endMs = new Date(endIso).getTime();
+    const timeTakenSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((endMs - startMs) / 1000)) : 0;
+    const answeredCount = Object.keys(respMap).filter(k => respMap[k].selectedAnswer).length;
+    const unansweredCount = Math.max(0, calculation.totalPossible - answeredCount);
+
     // Update attempt
-    attempt.End_Timestamp = new Date().toISOString();
+    attempt.Set_Code = activeSet;
+    attempt.End_Timestamp = endIso;
     attempt.Attempt_Status = submissionType === 'AUTO_TIME_EXPIRED' ? 'TIME_EXPIRED' : 'COMPLETED';
-    attempt.Answered_Questions = Object.keys(respMap).filter(k => respMap[k].selectedAnswer).length;
+    attempt.Total_Questions = calculation.totalPossible;
+    attempt.Total_Marks = calculation.totalPossible;
+    attempt.Answered_Questions = answeredCount;
     attempt.Score = calculation.totalScore;
     attempt.Submission_Type = submissionType;
     attempts[index] = attempt;
@@ -1427,6 +1744,7 @@ export const ApiService = {
         Candidate_ID: candidateId,
         Assessment_ID: assessmentId,
         Attempt_ID: attemptId,
+        Set_Code: activeSet,
         Section_Name: s.sectionName,
         Total_Questions: s.totalQuestions,
         Correct_Answers: s.correctAnswers,
@@ -1443,20 +1761,115 @@ export const ApiService = {
     const assignments = this.getAssignmentsForCandidate(candidateId);
     const assign = assignments.find(a => a.Assessment_ID === assessmentId);
     if (assign) {
-      this.updateAssignment(assign.Assignment_ID, { Assignment_Status: 'COMPLETED' });
+      this.updateAssignment(assign.Assignment_ID, { Assignment_Status: 'COMPLETED', Set_Code: activeSet });
     }
+
+    // Build complete question-by-question evaluation audit for the coordinator email
+    const questionBreakdown = questions.map((q, idx) => {
+      const selected = respMap[q.Question_ID]?.selectedAnswer || '';
+      let marksAwarded = 0;
+      let isCorrect = false;
+      if (assessmentId === 'ASM_EI_SITUATIONAL') {
+        if (selected && q.Option_Weights) {
+          const weight = q.Option_Weights[selected] || 1;
+          marksAwarded = weight >= 4 ? 1 : weight >= 3 ? 0.75 : weight >= 2 ? 0.5 : 0.25;
+          isCorrect = weight >= 4;
+        } else if (selected && selected === q.Correct_Answer) {
+          marksAwarded = 1;
+          isCorrect = true;
+        }
+      } else if (selected && selected === q.Correct_Answer) {
+        marksAwarded = q.Marks || 1;
+        isCorrect = true;
+      }
+      return {
+        number: idx + 1,
+        questionId: q.Question_ID,
+        sectionName: q.Section_Name || 'General',
+        selectedAnswer: selected || '-',
+        correctAnswer: q.Correct_Answer,
+        isCorrect,
+        marksAwarded
+      };
+    });
+
+    // Build cross-module summary across all 3 assessments for this candidate
+    const assessmentMasters = this.getAssessmentMaster();
+    const currentAssessment = assessmentMasters.find(a => a.Assessment_ID === assessmentId);
+    const assessmentName = currentAssessment?.Assessment_Name || assessmentId;
+    const candidate = this.getCandidateById(candidateId);
+
+    const allModulesSummary = assessmentMasters.map(asm => {
+      const candAsmtAttempts = attempts.filter(
+        a => a.Candidate_ID === candidateId &&
+             a.Assessment_ID === asm.Assessment_ID &&
+             (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
+      );
+      const latest = candAsmtAttempts[candAsmtAttempts.length - 1];
+      return {
+        assessmentId: asm.Assessment_ID,
+        assessmentName: asm.Assessment_Name,
+        status: latest ? latest.Attempt_Status : 'NOT_TAKEN',
+        setCode: latest?.Set_Code || '-',
+        score: latest ? latest.Score : null,
+        totalMarks: latest?.Total_Marks || asm.Total_Marks || 30,
+        percentage: latest ? Math.round((latest.Score / (latest.Total_Marks || 30)) * 100) : null
+      };
+    });
 
     this.syncToGas('submitAssessment', {
       attemptId,
       candidateId,
+      candidate,
       assessmentId,
+      assessmentName,
+      assessmentType: currentAssessment?.Assessment_Type || '',
+      setCode: activeSet,
+      setLabel,
+      retakeNumber: attempt.Retake_Number || 0,
       submissionType,
+      startTimestamp: attempt.Start_Timestamp,
+      endTimestamp: endIso,
+      durationMinutes: Math.round((attempt.Duration_Seconds || 1800) / 60),
+      timeTakenSeconds,
+      totalQuestions: calculation.totalPossible,
+      answeredQuestions: answeredCount,
+      unansweredQuestions: unansweredCount,
       score: calculation.totalScore,
+      totalMarks: calculation.totalPossible,
       percentageScore: calculation.percentageScore,
-      sectionResults: calculation.sectionResults
+      sectionResults: calculation.sectionResults,
+      traitScores: calculation.traitScores,
+      strengths: calculation.strengths,
+      developmentAreas: calculation.developmentAreas,
+      questionBreakdown,
+      allModulesSummary,
+      tabSwitchWarnings: meta?.tabSwitchWarnings || 0,
+      alertEmail: ADMIN_ALERT_EMAIL,
+      sendAlert: true
     });
 
-    this.logAudit(candidateId, 'CANDIDATE', 'ASSESSMENT_SUBMITTED', 'ATTEMPT', attemptId, `Submitted ${assessmentId}. Score: ${calculation.totalScore}/30 (${calculation.percentageScore}%)`);
+    this.recordEmailAlert({
+      Alert_Type: 'EVALUATION_COMPLETED',
+      Candidate_ID: candidateId,
+      Candidate_Name: candidate?.Full_Name || candidateId,
+      Candidate_Email: candidate?.Primary_Email || candidate?.Email || '',
+      Assessment_ID: assessmentId,
+      Assessment_Name: assessmentName,
+      Set_Code: activeSet,
+      Score_Summary: `${calculation.totalScore}/${calculation.totalPossible} (${calculation.percentageScore}%)`,
+      Subject: `[TRUSTGRID.AI] Test Completed & Evaluated: ${candidate?.Full_Name || candidateId} — ${assessmentName} (${setLabel}) — ${calculation.totalScore}/${calculation.totalPossible} (${calculation.percentageScore}%)`,
+      Details: `Score: ${calculation.totalScore}/${calculation.totalPossible} (${calculation.percentageScore}%) • Paper: ${setLabel} • Answered: ${answeredCount}/${calculation.totalPossible} • Submission: ${submissionType}`
+    });
+
+    this.logAudit(
+      candidateId,
+      'CANDIDATE',
+      'ASSESSMENT_SUBMITTED',
+      'ATTEMPT',
+      attemptId,
+      `Submitted ${assessmentName} (${setLabel}). Score: ${calculation.totalScore}/${calculation.totalPossible} (${calculation.percentageScore}%)`
+    );
 
     return { attempt, calculation };
   },
@@ -1496,7 +1909,22 @@ export const ApiService = {
 
     list.unshift(video);
     saveStorage(STORAGE_KEYS.VIDEOS, list);
-    this.syncToGas('submitVideoProfile', { video });
+    const candidate = this.getCandidateById(data.candidateId);
+    this.syncToGas('submitVideoProfile', {
+      video,
+      candidate,
+      alertEmail: ADMIN_ALERT_EMAIL,
+      sendAlert: true
+    });
+    this.recordEmailAlert({
+      Alert_Type: 'VIDEO_EVALUATION',
+      Candidate_ID: data.candidateId,
+      Candidate_Name: candidate?.Full_Name || data.candidateId,
+      Candidate_Email: candidate?.Primary_Email || candidate?.Email || '',
+      Assessment_Name: 'AI Video Profile Submission',
+      Subject: `[TRUSTGRID.AI] Video Submission Ready for Evaluation: ${candidate?.Full_Name || data.candidateId}`,
+      Details: `Submitted "${video.Video_Title}" (${video.Video_URL})`
+    });
     this.logAudit(data.candidateId, 'CANDIDATE', 'VIDEO_PROFILE_SUBMITTED', 'VIDEO', video.Video_ID, `Submitted profile video`);
 
     return video;
@@ -1510,7 +1938,29 @@ export const ApiService = {
       list[index].Reviewed_By = adminId;
       list[index].Review_Comments = comments;
       saveStorage(STORAGE_KEYS.VIDEOS, list);
-      this.syncToGas('reviewVideoProfile', { videoId, status, comments, adminId });
+      const video = list[index];
+      const candidate = this.getCandidateById(video.Candidate_ID);
+      this.syncToGas('reviewVideoProfile', {
+        videoId,
+        status,
+        comments,
+        adminId,
+        reviewedBy: adminId,
+        video,
+        candidate,
+        alertEmail: ADMIN_ALERT_EMAIL,
+        sendAlert: true
+      });
+      this.recordEmailAlert({
+        Alert_Type: 'VIDEO_EVALUATION',
+        Candidate_ID: video.Candidate_ID,
+        Candidate_Name: candidate?.Full_Name || video.Candidate_ID,
+        Candidate_Email: candidate?.Primary_Email || candidate?.Email || '',
+        Assessment_Name: `Video Evaluation: ${video.Video_Title || 'Video Profile'}`,
+        Score_Summary: status,
+        Subject: `[TRUSTGRID.AI] Evaluation Alert: ${candidate?.Full_Name || video.Candidate_ID} — Video ${status}`,
+        Details: `Reviewed by ${adminId} • Status: ${status} • Comments: ${comments || 'N/A'}`
+      });
       this.logAudit(adminId, 'ADMIN', 'VIDEO_PROFILE_REVIEWED', 'VIDEO', videoId, `Video marked as ${status} with comments: ${comments}`);
     }
   },

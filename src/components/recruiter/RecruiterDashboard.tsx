@@ -522,9 +522,9 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredCandidates.length > 0 ? (
                 filteredCandidates.map(c => {
-                  const apt = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_APTITUDE' && a.Attempt_Status === 'COMPLETED');
-                  const cmp = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_COMPREHENSION' && a.Attempt_Status === 'COMPLETED');
-                  const ei = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_EI_SITUATIONAL' && a.Attempt_Status === 'COMPLETED');
+                  const apt = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_APTITUDE' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
+                  const cmp = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_COMPREHENSION' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
+                  const ei = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_EI_SITUATIONAL' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
 
                   return (
                     <tr key={c.Candidate_ID} className="hover:bg-slate-50/80 transition-colors">
@@ -587,20 +587,20 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
 
                       {/* 3 Assessments Status / Score Badges */}
                       <td className="py-4 px-4">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${apt ? 'bg-blue-50 text-blue-900 border border-blue-200' : 'bg-slate-100 text-slate-500'
                             }`} title="Assessment 1: Aptitude">
-                            Apt: {apt ? `${apt.Score}/30` : 'Pending'}
+                            Apt: {apt ? `${apt.Score}/30${apt.Set_Code ? ` (${apt.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
 
                           <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${cmp ? 'bg-indigo-50 text-indigo-900 border border-indigo-200' : 'bg-slate-100 text-slate-500'
                             }`} title="Assessment 2: Comprehension">
-                            Cmp: {cmp ? `${cmp.Score}/30` : 'Pending'}
+                            Cmp: {cmp ? `${cmp.Score}/30${cmp.Set_Code ? ` (${cmp.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
 
                           <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${ei ? 'bg-purple-50 text-purple-900 border border-purple-200' : 'bg-slate-100 text-slate-500'
                             }`} title="Assessment 3: Emotional Intelligence & SJT">
-                            EI: {ei ? `${ei.Score}/30` : 'Pending'}
+                            EI: {ei ? `${ei.Score}/30${ei.Set_Code ? ` (${ei.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
                         </div>
                       </td>

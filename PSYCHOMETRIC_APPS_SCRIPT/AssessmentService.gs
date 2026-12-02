@@ -121,6 +121,10 @@ var AssessmentService = {
       Status: 'IN_PROGRESS'
     });
 
+    try {
+      EmailService.sendAdminExamStartedAlert(verification.candidate, verification.template, newAttempt);
+    } catch (e) {}
+
     return {
       attempt: newAttempt,
       template: verification.template,
@@ -223,6 +227,17 @@ var AssessmentService = {
       attemptId,
       { totalScore: scoreResult.totalScore, percentage: scoreResult.percentageScore }
     );
+
+    try {
+      var tpl = DatabaseService.findOne(CONFIG.SHEETS.ASSESSMENT_TEMPLATES, 'Template_ID', attempt.Template_ID);
+      EmailService.sendAdminEvaluationAlert(
+        scoreResult.candidate,
+        tpl ? tpl.Title : attempt.Template_ID,
+        attempt.Set_Code || 'SET_A',
+        scoreResult.totalScore + ' (' + scoreResult.percentageScore + '%)',
+        ''
+      );
+    } catch (e) {}
 
     return {
       attemptId: attemptId,
