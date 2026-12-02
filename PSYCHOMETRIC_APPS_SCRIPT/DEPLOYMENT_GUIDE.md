@@ -26,7 +26,10 @@ We have provided a single self-contained script file that automatically sets up 
 ### Step 2: Initialize Database Sheets & Authorize Email Alerts
 1. In the Apps Script toolbar function dropdown, select **`setupMasterDatabase`**.
 2. Click **Run**. Grant permissions when prompted.
-3. This creates all 15 relational database sheets (including **`DB_15_Email_Alerts`** and the **`Set_Code`** column on assignments, attempts, and results) and sets up default Super Admin (`poojasri@trustgrid.ai`).
+3. This creates all **16 relational database sheets** — including:
+   - **`DB_15_Email_Alerts`** (audit log of all sent alerts)
+   - **`DB_16_User_Test_Results`** (dedicated live sheet showing which user is currently taking which test, their paper set `SET A / B / C`, live `IN_PROGRESS` / `COMPLETED` status, exact `Marks_Scored`, `Total_Marks`, `Percentage`, `Section_Wise_Marks`, and cumulative `/90` score — and automatically backfills any existing test attempts!)
+   - Default Super Admin (`poojasri@trustgrid.ai`) and `Set_Code` columns on assignments, attempts, and results.
 4. **Authorize & Send All 6 Test Alert Emails (`poojasri.trustgrid@gmail.com`)**:
    - In the Apps Script toolbar function dropdown, select **`testAdminEmailAlerts`** and click **Run**.
    - Approve the **"Send email as you" (`MailApp`)** Google permission prompt.
@@ -91,3 +94,9 @@ We have provided a single self-contained script file that automatically sets up 
 
 14. **`DB_14_Audit_Log`**:
     `Log_ID`, `User_ID`, `User_Role`, `Action`, `Entity_Type`, `Entity_ID`, `Timestamp`, `IP_Address`, `Details`
+
+15. **`DB_15_Email_Alerts`**:
+    `Alert_ID`, `Timestamp_IST`, `Alert_Type`, `Recipient_Email`, `Candidate_ID`, `Candidate_Name`, `Candidate_Email`, `Assessment_ID`, `Assessment_Name`, `Set_Code`, `Score`, `Total_Marks`, `Percentage`, `Subject`, `Delivery_Status`, `Details`
+
+16. **`DB_16_User_Test_Results`**:
+    `Record_ID`, `Attempt_ID`, `Candidate_ID`, `User_Name`, `User_Email`, `Mobile_Number`, `College_Name`, `Department`, `Roll_Number`, `Assessment_ID`, `Test_Name`, `Paper_Set`, `Test_Status`, `Marks_Scored`, `Total_Marks`, `Score_Display`, `Percentage`, `Performance_Band`, `Questions_Answered`, `Section_Wise_Marks`, `Cumulative_Score_All_Tests`, `Tab_Switch_Warnings`, `Submission_Type`, `Started_At_IST`, `Completed_At_IST`, `Time_Taken`, `Retake_Number`

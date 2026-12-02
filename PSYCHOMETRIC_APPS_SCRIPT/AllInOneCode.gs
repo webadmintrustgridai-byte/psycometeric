@@ -11,11 +11,12 @@
  * 2. Click Extensions > Apps Script.
  * 3. Replace all existing code in Code.gs with this entire script.
  * 4. Click 'Save' (Ctrl+S / Cmd+S).
- * 5. Run setupMasterDatabase() once to automatically provision all 15 sheets with headers (idempotent, no duplicates).
+ * 5. Run setupMasterDatabase() once to automatically provision all 16 sheets (including DB_16_User_Test_Results) with headers (idempotent, no duplicates).
  * 6. Run testAdminEmailAlerts() once to authorize MailApp email permissions and verify delivery to poojasri.trustgrid@gmail.com.
- * 7. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
- * 8. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
- * 9. Ensure Web App execution is set to:
+ * 7. (Optional) Run syncUserTestResultsSheet() anytime to backfill existing attempts into DB_16_User_Test_Results.
+ * 8. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
+ * 9. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
+ * 10. Ensure Web App execution is set to:
  *    - Execute as: 'Me'
  *    - Who has access: 'Anyone'
  */
@@ -37,7 +38,8 @@ var DB_TABS = {
   ADMIN_USERS: 'DB_12_Admin_Users',
   CONFIG: 'DB_13_System_Configuration',
   AUDIT_LOG: 'DB_14_Audit_Log',
-  EMAIL_ALERTS: 'DB_15_Email_Alerts'
+  EMAIL_ALERTS: 'DB_15_Email_Alerts',
+  USER_TEST_RESULTS: 'DB_16_User_Test_Results'
 };
 
 var SCHEMAS = {
@@ -109,6 +111,15 @@ var SCHEMAS = {
     'Assessment_ID', 'Assessment_Name', 'Set_Code',
     'Score', 'Total_Marks', 'Percentage',
     'Subject', 'Delivery_Status', 'Details'
+  ],
+  DB_16_User_Test_Results: [
+    'Record_ID', 'Attempt_ID', 'Candidate_ID', 'User_Name', 'User_Email',
+    'Mobile_Number', 'College_Name', 'Department', 'Roll_Number',
+    'Assessment_ID', 'Test_Name', 'Paper_Set', 'Test_Status',
+    'Marks_Scored', 'Total_Marks', 'Score_Display', 'Percentage',
+    'Performance_Band', 'Questions_Answered', 'Section_Wise_Marks',
+    'Cumulative_Score_All_Tests', 'Tab_Switch_Warnings', 'Submission_Type',
+    'Started_At_IST', 'Completed_At_IST', 'Time_Taken', 'Retake_Number'
   ]
 };
 
@@ -155,10 +166,11 @@ function handleRequest(e, method) {
       case 'healthCheck':
         responseData = {
           status: 'HEALTHY',
-          version: '5.1.0',
+          version: '5.2.0',
           database: 'TRUSTGRID.AI Psychometric & Video Platform',
           spreadsheetId: ss.getId(),
           alertEmail: getAdminAlertEmail(payload),
+          userTestResultsTab: DB_TABS.USER_TEST_RESULTS,
           alertsEnabled: ['REGISTRATION', 'EXAM_STARTED', 'EVALUATION_COMPLETED', 'VIDEO_EVALUATION'],
           timestamp: new Date().toISOString()
         };
@@ -317,6 +329,14 @@ function handleRequest(e, method) {
         responseData = getSheetDataAsObjects(ss, DB_TABS.RESULTS);
         break;
 
+      case 'getUserTestResults':
+        responseData = getUserTestResultsRecords(ss, payload);
+        break;
+
+      case 'syncUserTestResults':
+        responseData = syncUserTestResultsSheet(ss);
+        break;
+
       case 'getVideoProfiles':
         responseData = getSheetDataAsObjects(ss, DB_TABS.VIDEO_PROFILES);
         break;
@@ -372,11 +392,16 @@ function setupMasterDatabase() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureDatabaseSheets(ss, true);
   seedDefaultAdminAndAssessments(ss);
-  return { status: 'DATABASE_SETUP_COMPLETE', sheetsCreated: Object.keys(DB_TABS).length };
+  var synced = syncUserTestResultsSheet(ss);
+  return {
+    status: 'DATABASE_SETUP_COMPLETE',
+    sheetsCreated: Object.keys(DB_TABS).length,
+    userTestResultsSynced: synced.syncedCount
+  };
 }
 
 function ensureDatabaseSheets(ss, force) {
-  var cacheKey = 'TG_SCHEMA_VERIFIED_V51';
+  var cacheKey = 'TG_SCHEMA_VERIFIED_V52';
   if (!force) {
     try {
       var cache = CacheService.getScriptCache();
@@ -1010,6 +1035,29 @@ function startAssessmentAttemptRecord(ss, attempt, fullPayload) {
     }
   } catch (e) {}
 
+  // Record live "IN_PROGRESS" row in dedicated DB_16_User_Test_Results tracker tab
+  upsertUserTestResultRow(ss, {
+    attemptId: attempt.Attempt_ID,
+    candidateId: attempt.Candidate_ID,
+    candidate: fullPayload && fullPayload.candidate,
+    assessmentId: attempt.Assessment_ID,
+    assessmentName: fullPayload && fullPayload.assessmentName,
+    setCode: setCode,
+    status: 'IN_PROGRESS',
+    marksScored: '',
+    totalMarks: attempt.Total_Marks || 30,
+    totalQuestions: attempt.Total_Questions || 30,
+    answeredQuestions: 0,
+    percentage: '',
+    sectionResults: [],
+    tabSwitchWarnings: 0,
+    submissionType: '',
+    startTimestamp: attempt.Start_Timestamp || new Date().toISOString(),
+    endTimestamp: '',
+    timeTakenSeconds: '',
+    retakeNumber: attempt.Retake_Number || 0
+  });
+
   // Send Exam Taking Alert Email on brand-new attempt start
   if (upsertRes.action === 'INSERTED' && (!fullPayload || fullPayload.sendAlert !== false)) {
     sendExamStartedAlertEmail(ss, Object.assign({}, attempt, { Set_Code: setCode }), fullPayload || {});
@@ -1160,6 +1208,30 @@ function submitAssessmentRecord(ss, payload) {
     ];
     upsertRowByCompositeKeys(resSheet, [3, 4], [payload.attemptId, sec.sectionName || ('Section ' + (s + 1))], secRow);
   }
+
+  // Update dedicated DB_16_User_Test_Results tracker tab with final marks, set, percentage & breakdown
+  upsertUserTestResultRow(ss, {
+    attemptId: payload.attemptId,
+    candidateId: payload.candidateId,
+    candidate: payload.candidate,
+    assessmentId: payload.assessmentId,
+    assessmentName: payload.assessmentName,
+    setCode: resolvedSetCode,
+    status: finalStatus,
+    marksScored: scoreNum,
+    totalMarks: totalMarks,
+    totalQuestions: totalQuestions,
+    answeredQuestions: answeredQuestions,
+    percentage: pctScore,
+    sectionResults: sections,
+    allModulesSummary: payload.allModulesSummary,
+    tabSwitchWarnings: payload.tabSwitchWarnings || 0,
+    submissionType: payload.submissionType || 'MANUAL',
+    startTimestamp: payload.startTimestamp || '',
+    endTimestamp: nowIso,
+    timeTakenSeconds: payload.timeTakenSeconds,
+    retakeNumber: payload.retakeNumber || 0
+  });
 
   // Send Complete Evaluation & Score Alert Email to Master Admin once completed
   if (!wasAlreadyCompleted && payload.sendAlert !== false) {
@@ -1322,7 +1394,8 @@ function deduplicateDatabase(ss) {
     DB_9_Assessment_Responses: [1, 4], // Attempt_ID + Question_ID
     DB_10_Assessment_Results: [3, 4], // Attempt_ID + Section_Name
     DB_11_Video_Profiles: [0], // Video_ID
-    DB_12_Admin_Users: [2] // Email
+    DB_12_Admin_Users: [2], // Email
+    DB_16_User_Test_Results: [1] // Attempt_ID
   };
 
   for (var tab in keyRules) {
@@ -1384,7 +1457,8 @@ function clearAllCandidateRecords(ss) {
     DB_TABS.ATTEMPTS,
     DB_TABS.RESPONSES,
     DB_TABS.RESULTS,
-    DB_TABS.VIDEO_PROFILES
+    DB_TABS.VIDEO_PROFILES,
+    DB_TABS.USER_TEST_RESULTS
   ];
 
   var cleared = {};
@@ -2751,4 +2825,241 @@ function testAdminEmailAlerts() {
   var result = sendAllTestAdminEmails(ss, ADMIN_ALERT_EMAIL);
   Logger.log(JSON.stringify(result));
   return result;
+}
+
+// =========================================================================
+// DEDICATED USER TEST & RESULTS TRACKER TAB (DB_16_User_Test_Results)
+// Tracks every user currently taking a test (IN_PROGRESS) and automatically
+// updates with their exact Marks Scored, Paper Set, Percentage, Section Marks,
+// and Cumulative /90 Score once completed — zero duplicates (upserts by Attempt_ID).
+// =========================================================================
+
+function upsertUserTestResultRow(ss, info) {
+  try {
+    if (!ss) {
+      ss = SpreadsheetApp.getActiveSpreadsheet();
+      ensureDatabaseSheets(ss);
+    }
+    var sheet = ss.getSheetByName(DB_TABS.USER_TEST_RESULTS);
+    if (!sheet) {
+      ensureDatabaseSheets(ss, true);
+      sheet = ss.getSheetByName(DB_TABS.USER_TEST_RESULTS);
+    }
+    if (!sheet || !info) return null;
+
+    var attemptId = String(info.attemptId || ('ATT_' + Date.now()));
+    var cand = resolveCandidateForAlert(ss, info.candidateId, info.candidate);
+    var assessmentId = String(info.assessmentId || '');
+    var assessmentName = resolveAssessmentName(ss, assessmentId, info.assessmentName);
+    var setCode = info.setCode || 'SET_A';
+    var setLabel = formatSetLabel(setCode);
+    var status = String(info.status || 'IN_PROGRESS');
+    var isCompleted = status === 'COMPLETED' || status === 'TIME_EXPIRED';
+
+    var totalMarks = Number(info.totalMarks) || Number(info.totalQuestions) || 30;
+    var totalQuestions = Number(info.totalQuestions) || totalMarks || 30;
+    var answeredQuestions = info.answeredQuestions !== undefined && info.answeredQuestions !== ''
+      ? Number(info.answeredQuestions)
+      : (isCompleted ? totalQuestions : 0);
+
+    var marksScored = isCompleted ? (Number(info.marksScored) || 0) : '';
+    var pctNum = isCompleted
+      ? (info.percentage !== undefined && info.percentage !== '' ? Number(info.percentage) : (totalMarks > 0 ? Math.round((Number(marksScored) / totalMarks) * 100) : 0))
+      : '';
+    var bandLabel = isCompleted ? getPerformanceBand(pctNum).label : 'Taking Test';
+    var scoreDisplay = isCompleted ? (marksScored + ' / ' + totalMarks) : 'In Progress';
+    var pctDisplay = isCompleted ? (pctNum + '%') : '';
+    var answeredDisplay = answeredQuestions + ' / ' + totalQuestions;
+
+    // Build compact human-readable section-wise marks summary
+    var sectionSummary = '';
+    if (Array.isArray(info.sectionResults) && info.sectionResults.length > 0) {
+      var parts = [];
+      for (var i = 0; i < info.sectionResults.length; i++) {
+        var s = info.sectionResults[i];
+        var sName = s.sectionName || s.Section_Name || ('Section ' + (i + 1));
+        var sScore = s.score !== undefined ? s.score : (s.Score !== undefined ? s.Score : 0);
+        var sTot = s.totalQuestions !== undefined ? s.totalQuestions : (s.Total_Questions !== undefined ? s.Total_Questions : 0);
+        parts.push(sName + ': ' + sScore + '/' + sTot);
+      }
+      sectionSummary = parts.join(' | ');
+    }
+
+    // Compute cumulative score across all 3 tests once completed
+    var cumulativeDisplay = '';
+    if (isCompleted) {
+      try {
+        var progress = buildAllModulesProgress(ss, cand.Candidate_ID, {
+          assessmentId: assessmentId,
+          assessmentName: assessmentName,
+          attemptStatus: status,
+          setCode: setCode,
+          score: marksScored,
+          totalMarks: totalMarks,
+          percentageScore: pctNum,
+          allModulesSummary: info.allModulesSummary
+        });
+        cumulativeDisplay = progress.totalEarned + ' / 90 (' + progress.completedCount + '/3 Tests)';
+      } catch (e) {}
+    }
+
+    // Preserve Started_At_IST from existing IN_PROGRESS row if not passed on completion
+    var existingStartIst = '';
+    var existingData = sheet.getDataRange().getValues();
+    for (var r = 1; r < existingData.length; r++) {
+      if (String(existingData[r][1] || '').trim().toLowerCase() === attemptId.trim().toLowerCase()) {
+        existingStartIst = String(existingData[r][23] || '');
+        break;
+      }
+    }
+
+    var startedAtIst = info.startTimestamp ? formatIstTimestamp(info.startTimestamp) : (existingStartIst || formatIstTimestamp(new Date()));
+    var completedAtIst = isCompleted ? formatIstTimestamp(info.endTimestamp || new Date()) : '';
+    var timeTakenDisplay = '';
+    if (isCompleted) {
+      if (info.timeTakenSeconds !== undefined && info.timeTakenSeconds !== '' && !isNaN(Number(info.timeTakenSeconds))) {
+        timeTakenDisplay = formatDurationSeconds(Number(info.timeTakenSeconds));
+      } else if (info.startTimestamp && info.endTimestamp) {
+        var diffSec = Math.max(0, Math.floor((new Date(info.endTimestamp).getTime() - new Date(info.startTimestamp).getTime()) / 1000));
+        if (!isNaN(diffSec)) timeTakenDisplay = formatDurationSeconds(diffSec);
+      }
+    }
+
+    var row = [
+      'UTR_' + attemptId,
+      attemptId,
+      cand.Candidate_ID,
+      safeCellValue(cand.Full_Name),
+      safeCellValue(cand.Primary_Email),
+      safeCellValue(cand.Mobile_Number),
+      safeCellValue(cand.College_Name),
+      safeCellValue(cand.Department),
+      safeCellValue(cand.College_ID_Number),
+      assessmentId,
+      safeCellValue(assessmentName),
+      setLabel,
+      status,
+      marksScored,
+      totalMarks,
+      scoreDisplay,
+      pctDisplay,
+      bandLabel,
+      answeredDisplay,
+      safeCellValue(sectionSummary),
+      cumulativeDisplay,
+      Number(info.tabSwitchWarnings) || 0,
+      isCompleted ? String(info.submissionType || 'MANUAL') : '',
+      startedAtIst,
+      completedAtIst,
+      timeTakenDisplay,
+      Number(info.retakeNumber) || 0
+    ];
+
+    // Upsert by Attempt_ID (column index 1)
+    var upsertRes = upsertRowByKey(sheet, 1, attemptId, row);
+
+    // Apply clean status & score color formatting on the updated row
+    try {
+      var rowNum = upsertRes.rowIndex;
+      if (rowNum && rowNum > 1) {
+        var statusCell = sheet.getRange(rowNum, 13);
+        var scoreCell = sheet.getRange(rowNum, 16);
+        if (status === 'COMPLETED') {
+          statusCell.setBackground('#d1fae5').setFontColor('#065f46').setFontWeight('bold');
+          scoreCell.setFontColor('#001A9C').setFontWeight('bold');
+        } else if (status === 'TIME_EXPIRED') {
+          statusCell.setBackground('#ffe4e6').setFontColor('#9f1239').setFontWeight('bold');
+          scoreCell.setFontColor('#001A9C').setFontWeight('bold');
+        } else {
+          statusCell.setBackground('#fef3c7').setFontColor('#92400e').setFontWeight('bold');
+          scoreCell.setFontColor('#92400e').setFontWeight('bold');
+        }
+      }
+    } catch (fmtErr) {}
+
+    return {
+      status: upsertRes.action,
+      rowIndex: upsertRes.rowIndex,
+      attemptId: attemptId,
+      testStatus: status,
+      marksScored: marksScored,
+      totalMarks: totalMarks
+    };
+  } catch (err) {
+    Logger.log('Failed updating DB_16_User_Test_Results: ' + err.message);
+    return null;
+  }
+}
+
+/**
+ * Getter API for DB_16_User_Test_Results (?action=getUserTestResults)
+ * Optional query filters: candidateId, assessmentId, status
+ */
+function getUserTestResultsRecords(ss, filters) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  var rows = getSheetDataAsObjects(ss, DB_TABS.USER_TEST_RESULTS);
+  if (!filters) return rows;
+
+  return rows.filter(function(r) {
+    if (filters.candidateId && String(r.Candidate_ID) !== String(filters.candidateId)) return false;
+    if (filters.assessmentId && String(r.Assessment_ID) !== String(filters.assessmentId)) return false;
+    if (filters.status && String(r.Test_Status).toUpperCase() !== String(filters.status).toUpperCase()) return false;
+    return true;
+  });
+}
+
+/**
+ * ONE-CLICK BACKFILL UTILITY (Safe to run directly from Apps Script editor dropdown!)
+ * Populates DB_16_User_Test_Results from all existing rows in DB_8_Assessment_Attempts,
+ * DB_1_Candidates, and DB_10_Assessment_Results without duplicating any rows.
+ */
+function syncUserTestResultsSheet(ss) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss, true);
+  }
+  var attempts = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS);
+  var allResults = getSheetDataAsObjects(ss, DB_TABS.RESULTS);
+  var syncedCount = 0;
+
+  for (var i = 0; i < attempts.length; i++) {
+    var att = attempts[i];
+    if (!att.Attempt_ID) continue;
+
+    var secRows = allResults.filter(function(r) {
+      return String(r.Attempt_ID) === String(att.Attempt_ID) && String(r.Section_Name) !== 'Overall Composite';
+    });
+
+    var status = String(att.Attempt_Status || 'IN_PROGRESS');
+    var totalMarks = Number(att.Total_Marks) || 30;
+    var scoreNum = Number(att.Score) || 0;
+    var pctNum = totalMarks > 0 ? Math.round((scoreNum / totalMarks) * 100) : 0;
+
+    upsertUserTestResultRow(ss, {
+      attemptId: att.Attempt_ID,
+      candidateId: att.Candidate_ID,
+      assessmentId: att.Assessment_ID,
+      setCode: att.Set_Code || 'SET_A',
+      status: status,
+      marksScored: scoreNum,
+      totalMarks: totalMarks,
+      totalQuestions: Number(att.Total_Questions) || 30,
+      answeredQuestions: Number(att.Answered_Questions) || 0,
+      percentage: pctNum,
+      sectionResults: secRows,
+      tabSwitchWarnings: 0,
+      submissionType: att.Submission_Type || 'MANUAL',
+      startTimestamp: att.Start_Timestamp || '',
+      endTimestamp: att.End_Timestamp || '',
+      retakeNumber: Number(att.Retake_Number) || 0
+    });
+    syncedCount++;
+  }
+
+  Logger.log('Synced ' + syncedCount + ' records into DB_16_User_Test_Results.');
+  return {
+    status: 'USER_TEST_RESULTS_SYNCED',
+    tabName: DB_TABS.USER_TEST_RESULTS,
+    syncedCount: syncedCount
+  };
 }
