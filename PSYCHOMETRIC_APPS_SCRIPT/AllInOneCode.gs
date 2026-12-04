@@ -11,12 +11,14 @@
  * 2. Click Extensions > Apps Script.
  * 3. Replace all existing code in Code.gs with this entire script.
  * 4. Click 'Save' (Ctrl+S / Cmd+S).
- * 5. Run setupMasterDatabase() once to automatically provision all 16 sheets (including DB_16_User_Test_Results) with headers (idempotent, no duplicates).
+ * 5. Run setupMasterDatabase() once to automatically provision all 17 sheets (including DB_0_Admin_Dashboard & DB_16_User_Test_Results) with headers (idempotent, no duplicates).
  * 6. Run testAdminEmailAlerts() once to authorize MailApp email permissions and verify delivery to poojasri.trustgrid@gmail.com.
- * 7. (Optional) Run syncUserTestResultsSheet() anytime to backfill existing attempts into DB_16_User_Test_Results.
- * 8. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
- * 9. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
- * 10. Ensure Web App execution is set to:
+ * 7. (Optional) Run refreshAdminDashboard() anytime to rebuild the DB_0_Admin_Dashboard summary & per-user score matrix.
+ * 8. (Optional) Run syncUserTestResultsSheet() anytime to backfill existing attempts into DB_16_User_Test_Results.
+ * 9. (Optional) Run deduplicateDatabase() if there are existing duplicated rows to cleanly purge them.
+ * 10. Click Deploy > Manage Deployments > Edit > New Version > Deploy.
+ * 11. Open <WEB_APP_URL>?action=dashboard in any browser for the live interactive Apps Script Web Dashboard!
+ * 12. Ensure Web App execution is set to:
  *    - Execute as: 'Me'
  *    - Who has access: 'Anyone'
  */
@@ -24,6 +26,7 @@
 var ADMIN_ALERT_EMAIL = 'poojasri.trustgrid@gmail.com';
 
 var DB_TABS = {
+  ADMIN_DASHBOARD: 'DB_0_Admin_Dashboard',
   CANDIDATES: 'DB_1_Candidates',
   ACADEMIC_PROFILE: 'DB_2_Academic_Profile',
   ACTIVITIES: 'DB_3_Candidate_Activities',
@@ -127,6 +130,10 @@ var SCHEMAS = {
 // HTTP REQUEST ROUTING & CORS
 // ==========================================
 function doGet(e) {
+  var params = (e && e.parameter) ? e.parameter : {};
+  if (params.action === 'dashboard' || params.view === 'dashboard') {
+    return renderAdminDashboardWebPage();
+  }
   return handleRequest(e, 'GET');
 }
 
@@ -166,10 +173,11 @@ function handleRequest(e, method) {
       case 'healthCheck':
         responseData = {
           status: 'HEALTHY',
-          version: '5.2.0',
+          version: '5.3.0',
           database: 'TRUSTGRID.AI Psychometric & Video Platform',
           spreadsheetId: ss.getId(),
           alertEmail: getAdminAlertEmail(payload),
+          dashboardTab: DB_TABS.ADMIN_DASHBOARD,
           userTestResultsTab: DB_TABS.USER_TEST_RESULTS,
           alertsEnabled: ['REGISTRATION', 'EXAM_STARTED', 'EVALUATION_COMPLETED', 'VIDEO_EVALUATION'],
           timestamp: new Date().toISOString()
@@ -337,6 +345,14 @@ function handleRequest(e, method) {
         responseData = syncUserTestResultsSheet(ss);
         break;
 
+      case 'getDashboardData':
+        responseData = buildDashboardData(ss);
+        break;
+
+      case 'refreshDashboard':
+        responseData = refreshAdminDashboard(ss);
+        break;
+
       case 'getVideoProfiles':
         responseData = getSheetDataAsObjects(ss, DB_TABS.VIDEO_PROFILES);
         break;
@@ -393,15 +409,17 @@ function setupMasterDatabase() {
   ensureDatabaseSheets(ss, true);
   seedDefaultAdminAndAssessments(ss);
   var synced = syncUserTestResultsSheet(ss);
+  var dash = refreshAdminDashboard(ss);
   return {
     status: 'DATABASE_SETUP_COMPLETE',
     sheetsCreated: Object.keys(DB_TABS).length,
-    userTestResultsSynced: synced.syncedCount
+    userTestResultsSynced: synced.syncedCount,
+    dashboardUsers: dash.summary.totalUsers
   };
 }
 
 function ensureDatabaseSheets(ss, force) {
-  var cacheKey = 'TG_SCHEMA_VERIFIED_V52';
+  var cacheKey = 'TG_SCHEMA_VERIFIED_V53';
   if (!force) {
     try {
       var cache = CacheService.getScriptCache();
@@ -418,6 +436,12 @@ function ensureDatabaseSheets(ss, force) {
 
     if (!sheet) {
       sheet = ss.insertSheet(tabName);
+      if (tabName === DB_TABS.ADMIN_DASHBOARD) {
+        try {
+          ss.setActiveSheet(sheet);
+          ss.moveActiveSheet(1);
+        } catch (moveErr) {}
+      }
       if (headers.length > 0) {
         sheet.appendRow(headers);
         formatHeaderRow(sheet, headers.length);
@@ -617,6 +641,7 @@ function saveCandidateRecord(ss, candidate, fullPayload) {
     if (fullPayload && fullPayload.sendAlert === true) {
       sendRegistrationAlertEmail(ss, savedObj, fullPayload);
     }
+    refreshAdminDashboardSafe(ss);
     return { Candidate_ID: candidateId, status: 'UPDATED' };
   } else {
     sheet.appendRow(row);
@@ -624,6 +649,7 @@ function saveCandidateRecord(ss, candidate, fullPayload) {
     if (!fullPayload || fullPayload.sendAlert !== false) {
       sendRegistrationAlertEmail(ss, savedObj, fullPayload || {});
     }
+    refreshAdminDashboardSafe(ss);
     return { Candidate_ID: candidateId, status: 'CREATED' };
   }
 }
@@ -1063,6 +1089,7 @@ function startAssessmentAttemptRecord(ss, attempt, fullPayload) {
     sendExamStartedAlertEmail(ss, Object.assign({}, attempt, { Set_Code: setCode }), fullPayload || {});
   }
 
+  refreshAdminDashboardSafe(ss);
   return { status: 'ATTEMPT_STARTED', Attempt_ID: attempt.Attempt_ID, Set_Code: setCode };
 }
 
@@ -1248,6 +1275,7 @@ function submitAssessmentRecord(ss, payload) {
     sendExamCompletedEvaluationAlertEmail(ss, enrichedPayload);
   }
 
+  refreshAdminDashboardSafe(ss);
   return {
     status: 'ASSESSMENT_SUBMITTED',
     score: scoreNum,
@@ -1477,6 +1505,7 @@ function clearAllCandidateRecords(ss) {
     }
   }
 
+  refreshAdminDashboardSafe(ss);
   return { status: 'CANDIDATE_RECORDS_PURGED', details: cleared };
 }
 
@@ -3062,4 +3091,518 @@ function syncUserTestResultsSheet(ss) {
     tabName: DB_TABS.USER_TEST_RESULTS,
     syncedCount: syncedCount
   };
+}
+
+// =========================================================================
+// APPS SCRIPT LIVE ADMIN DASHBOARD (SHEET TAB DB_0 + WEB APP HTML UI)
+// Shows total registered users, active test takers, completed users, averages,
+// and each person's score + paper set across all 3 assessments.
+// =========================================================================
+
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('TRUSTGRID.AI')
+      .addItem('Refresh Admin Dashboard (DB_0)', 'refreshAdminDashboard')
+      .addItem('Sync User Test Results (DB_16)', 'syncUserTestResultsSheet')
+      .addSeparator()
+      .addItem('Send All 6 Test Email Alerts', 'testAdminEmailAlerts')
+      .addItem('Setup / Repair All 17 Sheets', 'setupMasterDatabase')
+      .addToUi();
+  } catch (e) {}
+}
+
+function buildDashboardData(ss) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss);
+  }
+
+  var candidates = getSheetDataAsObjects(ss, DB_TABS.CANDIDATES);
+  var attempts = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS);
+  var utrRows = getSheetDataAsObjects(ss, DB_TABS.USER_TEST_RESULTS);
+
+  // Build candidate map (starts with all registered candidates)
+  var userMap = {};
+  var orderedIds = [];
+
+  for (var i = 0; i < candidates.length; i++) {
+    var c = candidates[i];
+    if (!c.Candidate_ID) continue;
+    var cid = String(c.Candidate_ID);
+    orderedIds.push(cid);
+    userMap[cid] = {
+      candidateId: cid,
+      name: String(c.Full_Name || cid),
+      email: String(c.Primary_Email || c.Email || ''),
+      mobile: String(c.Mobile_Number || ''),
+      college: String(c.College_Name || ''),
+      department: String(c.Department || ''),
+      rollNumber: String(c.College_ID_Number || ''),
+      registeredAt: c.Registration_Date ? formatIstTimestamp(c.Registration_Date) : '',
+      modules: {
+        ASM_APTITUDE: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' },
+        ASM_COMPREHENSION: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' },
+        ASM_EI_SITUATIONAL: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' }
+      },
+      lastActivityRaw: c.Registration_Date || ''
+    };
+  }
+
+  function applyAttemptEntry(cid, asmId, status, setCode, scoreVal, totalMarksVal, startTs, endTs) {
+    if (!cid || !asmId) return;
+    if (!userMap[cid]) {
+      orderedIds.push(cid);
+      userMap[cid] = {
+        candidateId: cid,
+        name: cid,
+        email: '',
+        mobile: '',
+        college: '',
+        department: '',
+        rollNumber: '',
+        registeredAt: '',
+        modules: {
+          ASM_APTITUDE: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' },
+          ASM_COMPREHENSION: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' },
+          ASM_EI_SITUATIONAL: { status: 'NOT_STARTED', set: '-', score: null, totalMarks: 30, percentage: null, scoreDisplay: 'Not Taken', lastTime: '' }
+        },
+        lastActivityRaw: startTs || endTs || ''
+      };
+    }
+
+    var mod = userMap[cid].modules[asmId];
+    if (!mod) return;
+
+    var st = String(status || 'IN_PROGRESS').toUpperCase();
+    var isDone = st === 'COMPLETED' || st === 'TIME_EXPIRED';
+    var tm = Number(totalMarksVal) || 30;
+    var sc = Number(scoreVal) || 0;
+    var pct = tm > 0 ? Math.round((sc / tm) * 100) : 0;
+    var setLabel = setCode && setCode !== '-' ? formatSetLabel(setCode) : 'SET A';
+    var ts = endTs || startTs || '';
+
+    // Always prefer latest COMPLETED/TIME_EXPIRED over IN_PROGRESS if multiple attempts exist, or latest attempt in order
+    if (isDone) {
+      mod.status = st;
+      mod.set = setLabel;
+      mod.score = sc;
+      mod.totalMarks = tm;
+      mod.percentage = pct;
+      mod.scoreDisplay = sc + ' / ' + tm + ' (' + pct + '%)';
+      mod.lastTime = ts;
+    } else if (mod.status === 'NOT_STARTED' || mod.status === 'IN_PROGRESS') {
+      mod.status = 'IN_PROGRESS';
+      mod.set = setLabel;
+      mod.score = null;
+      mod.totalMarks = tm;
+      mod.percentage = null;
+      mod.scoreDisplay = 'Taking Test';
+      mod.lastTime = ts;
+    }
+
+    if (ts && (!userMap[cid].lastActivityRaw || String(ts) > String(userMap[cid].lastActivityRaw))) {
+      userMap[cid].lastActivityRaw = ts;
+    }
+  }
+
+  // Merge DB_8_Assessment_Attempts
+  for (var a = 0; a < attempts.length; a++) {
+    var att = attempts[a];
+    applyAttemptEntry(
+      String(att.Candidate_ID || ''),
+      String(att.Assessment_ID || ''),
+      att.Attempt_Status,
+      att.Set_Code || 'SET_A',
+      att.Score,
+      att.Total_Marks || 30,
+      att.Start_Timestamp,
+      att.End_Timestamp
+    );
+  }
+
+  // Merge DB_16_User_Test_Results (fills in any user info or latest scores not yet in attempts)
+  for (var u = 0; u < utrRows.length; u++) {
+    var r = utrRows[u];
+    var uCid = String(r.Candidate_ID || '');
+    if (uCid && userMap[uCid]) {
+      if (!userMap[uCid].name || userMap[uCid].name === uCid) userMap[uCid].name = String(r.User_Name || uCid);
+      if (!userMap[uCid].email && r.User_Email) userMap[uCid].email = String(r.User_Email);
+      if (!userMap[uCid].college && r.College_Name) userMap[uCid].college = String(r.College_Name);
+      if (!userMap[uCid].department && r.Department) userMap[uCid].department = String(r.Department);
+      if (!userMap[uCid].rollNumber && r.Roll_Number) userMap[uCid].rollNumber = String(r.Roll_Number);
+    }
+    applyAttemptEntry(
+      uCid,
+      String(r.Assessment_ID || ''),
+      r.Test_Status,
+      r.Paper_Set || 'SET_A',
+      r.Marks_Scored,
+      r.Total_Marks || 30,
+      r.Started_At_IST,
+      r.Completed_At_IST
+    );
+  }
+
+  var users = [];
+  var inProgressUsers = 0;
+  var completedAll3Users = 0;
+  var completedAnyUsers = 0;
+  var totalCompletedAttempts = 0;
+
+  var aptSum = 0, aptCount = 0;
+  var cmpSum = 0, cmpCount = 0;
+  var eiSum = 0, eiCount = 0;
+  var combinedSum = 0;
+
+  for (var k = 0; k < orderedIds.length; k++) {
+    var usr = userMap[orderedIds[k]];
+    var m1 = usr.modules.ASM_APTITUDE;
+    var m2 = usr.modules.ASM_COMPREHENSION;
+    var m3 = usr.modules.ASM_EI_SITUATIONAL;
+
+    var done1 = m1.status === 'COMPLETED' || m1.status === 'TIME_EXPIRED';
+    var done2 = m2.status === 'COMPLETED' || m2.status === 'TIME_EXPIRED';
+    var done3 = m3.status === 'COMPLETED' || m3.status === 'TIME_EXPIRED';
+    var inProg = m1.status === 'IN_PROGRESS' || m2.status === 'IN_PROGRESS' || m3.status === 'IN_PROGRESS';
+
+    var testsCompleted = (done1 ? 1 : 0) + (done2 ? 1 : 0) + (done3 ? 1 : 0);
+    var combinedScore = Math.round(((done1 ? m1.score : 0) + (done2 ? m2.score : 0) + (done3 ? m3.score : 0)) * 10) / 10;
+    var overallPct = Math.round((combinedScore / 90) * 100);
+
+    if (done1) { aptSum += m1.score; aptCount++; totalCompletedAttempts++; }
+    if (done2) { cmpSum += m2.score; cmpCount++; totalCompletedAttempts++; }
+    if (done3) { eiSum += m3.score; eiCount++; totalCompletedAttempts++; }
+
+    if (inProg) inProgressUsers++;
+    if (testsCompleted > 0) {
+      completedAnyUsers++;
+      combinedSum += combinedScore;
+    }
+    if (testsCompleted === 3) completedAll3Users++;
+
+    var overallStatus = testsCompleted === 3
+      ? 'COMPLETED ALL 3'
+      : inProg
+      ? 'TAKING TEST'
+      : testsCompleted > 0
+      ? ('PARTIAL (' + testsCompleted + '/3)')
+      : 'NOT STARTED';
+
+    users.push({
+      candidateId: usr.candidateId,
+      name: usr.name,
+      email: usr.email,
+      mobile: usr.mobile,
+      college: usr.college,
+      department: usr.department,
+      rollNumber: usr.rollNumber,
+      registeredAt: usr.registeredAt,
+      aptitude: m1,
+      comprehension: m2,
+      ei: m3,
+      testsCompleted: testsCompleted,
+      combinedScore: combinedScore,
+      overallPct: overallPct,
+      overallStatus: overallStatus,
+      lastActivity: usr.lastActivityRaw ? (String(usr.lastActivityRaw).indexOf('IST') !== -1 ? String(usr.lastActivityRaw) : formatIstTimestamp(usr.lastActivityRaw)) : ''
+    });
+  }
+
+  return {
+    summary: {
+      totalUsers: users.length,
+      inProgressUsers: inProgressUsers,
+      completedAll3Users: completedAll3Users,
+      completedAnyUsers: completedAnyUsers,
+      totalCompletedAttempts: totalCompletedAttempts,
+      aptitudeAvg: aptCount > 0 ? Math.round((aptSum / aptCount) * 10) / 10 : 0,
+      comprehensionAvg: cmpCount > 0 ? Math.round((cmpSum / cmpCount) * 10) / 10 : 0,
+      eiAvg: eiCount > 0 ? Math.round((eiSum / eiCount) * 10) / 10 : 0,
+      combinedAvg: completedAnyUsers > 0 ? Math.round((combinedSum / completedAnyUsers) * 10) / 10 : 0,
+      updatedAtIst: formatIstTimestamp(new Date())
+    },
+    users: users
+  };
+}
+
+function getDashboardData() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureDatabaseSheets(ss);
+  return buildDashboardData(ss);
+}
+
+function refreshAdminDashboardSafe(ss) {
+  try {
+    refreshAdminDashboard(ss);
+  } catch (e) {
+    Logger.log('Dashboard refresh warning: ' + e.message);
+  }
+}
+
+/**
+ * Rebuilds the DB_0_Admin_Dashboard sheet tab with live KPI metrics and
+ * a full Per-User Score + Paper Set tracking table across all 3 assessments.
+ */
+function refreshAdminDashboard(ss) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureDatabaseSheets(ss, true);
+  }
+
+  var sheet = ss.getSheetByName(DB_TABS.ADMIN_DASHBOARD);
+  if (!sheet) {
+    sheet = ss.insertSheet(DB_TABS.ADMIN_DASHBOARD);
+    try {
+      ss.setActiveSheet(sheet);
+      ss.moveActiveSheet(1);
+    } catch (e) {}
+  }
+
+  var dash = buildDashboardData(ss);
+  var s = dash.summary;
+  var users = dash.users;
+  var numCols = 22;
+
+  sheet.clear();
+
+  // Row 1: Title Banner
+  var titleRow = new Array(numCols);
+  for (var t = 0; t < numCols; t++) titleRow[t] = '';
+  titleRow[0] = 'TRUSTGRID.AI — LIVE USER & ASSESSMENT SCORE DASHBOARD';
+  titleRow[16] = 'Last Updated: ' + s.updatedAtIst;
+
+  // Row 2: KPI Labels (9 KPI cards)
+  var kpiLabels = [
+    'Total Registered Users',
+    'Currently Taking Test',
+    'Completed All 3 Tests',
+    'Completed >= 1 Test',
+    'Total Completed Tests',
+    'Aptitude Avg (/30)',
+    'Comprehension Avg (/30)',
+    'EI & SJT Avg (/30)',
+    'Combined Avg (/90)'
+  ];
+  while (kpiLabels.length < numCols) kpiLabels.push('');
+
+  // Row 3: KPI Values
+  var kpiValues = [
+    s.totalUsers,
+    s.inProgressUsers,
+    s.completedAll3Users,
+    s.completedAnyUsers,
+    s.totalCompletedAttempts,
+    s.aptitudeAvg,
+    s.comprehensionAvg,
+    s.eiAvg,
+    s.combinedAvg
+  ];
+  while (kpiValues.length < numCols) kpiValues.push('');
+
+  // Row 4: Blank Spacer
+  var spacerRow = new Array(numCols);
+  for (var sp = 0; sp < numCols; sp++) spacerRow[sp] = '';
+
+  // Row 5: Per-User Tracking Table Headers
+  var tableHeaders = [
+    'Candidate_ID', 'User_Name', 'Email', 'Mobile', 'College_Name', 'Department', 'Roll_Number', 'Registered_At_IST',
+    'Aptitude_Status', 'Aptitude_Set', 'Aptitude_Score',
+    'Comprehension_Status', 'Comprehension_Set', 'Comprehension_Score',
+    'EI_SJT_Status', 'EI_SJT_Set', 'EI_SJT_Score',
+    'Tests_Completed', 'Combined_Score_90', 'Overall_Percentage', 'Overall_Status', 'Last_Activity_IST'
+  ];
+
+  var matrix = [titleRow, kpiLabels, kpiValues, spacerRow, tableHeaders];
+
+  for (var i = 0; i < users.length; i++) {
+    var u = users[i];
+    matrix.push([
+      u.candidateId,
+      u.name,
+      u.email,
+      u.mobile,
+      u.college,
+      u.department,
+      u.rollNumber,
+      u.registeredAt,
+      u.aptitude.status,
+      u.aptitude.set,
+      u.aptitude.scoreDisplay,
+      u.comprehension.status,
+      u.comprehension.set,
+      u.comprehension.scoreDisplay,
+      u.ei.status,
+      u.ei.set,
+      u.ei.scoreDisplay,
+      u.testsCompleted + ' / 3',
+      u.combinedScore + ' / 90',
+      u.overallPct + '%',
+      u.overallStatus,
+      u.lastActivity
+    ]);
+  }
+
+  sheet.getRange(1, 1, matrix.length, numCols).setValues(matrix);
+
+  // Styling
+  try {
+    sheet.getRange(1, 1, 1, numCols).setBackground('#001A9C').setFontColor('#ffffff').setFontWeight('bold');
+    sheet.getRange(2, 1, 1, 9).setBackground('#e2e8f0').setFontColor('#334155').setFontWeight('bold');
+    sheet.getRange(3, 1, 1, 9).setBackground('#eff6ff').setFontColor('#001A9C').setFontWeight('bold');
+    sheet.getRange(5, 1, 1, numCols).setBackground('#1e293b').setFontColor('#ffffff').setFontWeight('bold');
+    sheet.setFrozenRows(5);
+
+    for (var rIdx = 0; rIdx < users.length; rIdx++) {
+      var rowNum = 6 + rIdx;
+      var usr = users[rIdx];
+      var statusCols = [
+        { col: 9, st: usr.aptitude.status },
+        { col: 12, st: usr.comprehension.status },
+        { col: 15, st: usr.ei.status }
+      ];
+      for (var sc = 0; sc < statusCols.length; sc++) {
+        var cell = sheet.getRange(rowNum, statusCols[sc].col);
+        if (statusCols[sc].st === 'COMPLETED' || statusCols[sc].st === 'TIME_EXPIRED') {
+          cell.setBackground('#d1fae5').setFontColor('#065f46').setFontWeight('bold');
+        } else if (statusCols[sc].st === 'IN_PROGRESS') {
+          cell.setBackground('#fef3c7').setFontColor('#92400e').setFontWeight('bold');
+        } else {
+          cell.setBackground('#f8fafc').setFontColor('#64748b');
+        }
+      }
+      var ovCell = sheet.getRange(rowNum, 21);
+      if (usr.overallStatus === 'COMPLETED ALL 3') {
+        ovCell.setBackground('#d1fae5').setFontColor('#065f46').setFontWeight('bold');
+      } else if (usr.overallStatus === 'TAKING TEST') {
+        ovCell.setBackground('#fef3c7').setFontColor('#92400e').setFontWeight('bold');
+      } else if (usr.testsCompleted > 0) {
+        ovCell.setBackground('#dbeafe').setFontColor('#1e3a8a').setFontWeight('bold');
+      }
+    }
+  } catch (styleErr) {}
+
+  return {
+    status: 'DASHBOARD_REFRESHED',
+    tabName: DB_TABS.ADMIN_DASHBOARD,
+    summary: s,
+    userCount: users.length
+  };
+}
+
+/**
+ * Interactive Web App HTML Dashboard served directly by Google Apps Script
+ * Open: <WEB_APP_URL>?action=dashboard
+ */
+function renderAdminDashboardWebPage() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureDatabaseSheets(ss);
+  var initialData = buildDashboardData(ss);
+  var initialJson = JSON.stringify(initialData).replace(/</g, '\\u003c');
+  var sheetUrl = ss.getUrl();
+
+  var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>TRUSTGRID.AI — Live Assessment Dashboard</title>' +
+    '<style>' +
+    '*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#f1f5f9;color:#0f172a}' +
+    '.topbar{background:linear-gradient(135deg,#001A9C,#1e3a8a);color:#fff;padding:18px 24px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}' +
+    '.topbar h1{margin:0;font-size:20px;font-weight:800;letter-spacing:.3px}.topbar p{margin:3px 0 0;font-size:12px;opacity:.88}' +
+    '.actions{display:flex;gap:8px;flex-wrap:wrap}' +
+    '.btn{border:0;border-radius:10px;padding:9px 14px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}' +
+    '.btn-light{background:#fff;color:#001A9C}.btn-green{background:#10b981;color:#fff}.btn-ghost{background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.3)}' +
+    '.wrap{max-width:1360px;margin:0 auto;padding:20px}' +
+    '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}' +
+    '.kpi{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;box-shadow:0 1px 3px rgba(15,23,42,.04)}' +
+    '.kpi .lbl{font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.5px}' +
+    '.kpi .val{font-size:24px;font-weight:900;color:#001A9C;margin-top:4px}.kpi .sub{font-size:11px;color:#64748b;margin-top:2px}' +
+    '.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;box-shadow:0 2px 8px rgba(15,23,42,.05)}' +
+    '.toolbar{padding:14px 18px;border-bottom:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#f8fafc}' +
+    '.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}' +
+    'input,select{padding:8px 11px;border:1px solid #cbd5e1;border-radius:10px;font-size:12px;background:#fff;color:#0f172a}' +
+    'input{min-width:240px}' +
+    '.tblwrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:12px}' +
+    'th{background:#1e293b;color:#fff;text-align:left;padding:10px 12px;font-size:11px;text-transform:uppercase;letter-spacing:.4px;white-space:nowrap}' +
+    'td{padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top}' +
+    'tr:hover td{background:#f8fafc}' +
+    '.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;white-space:nowrap}' +
+    '.b-done{background:#d1fae5;color:#065f46}.b-prog{background:#fef3c7;color:#92400e}.b-none{background:#f1f5f9;color:#64748b}.b-part{background:#dbeafe;color:#1e3a8a}' +
+    '.set-pill{display:inline-block;background:#eff6ff;color:#001A9C;border:1px solid #bfdbfe;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800;margin-right:4px}' +
+    '.score{font-weight:800;color:#0f172a}.muted{color:#64748b;font-size:11px}' +
+    '</style></head><body>' +
+    '<div class="topbar"><div><h1>TRUSTGRID.AI — Live User &amp; Score Dashboard</h1>' +
+    '<p id="updatedAt">Updated: ' + escapeHtml(initialData.summary.updatedAtIst) + '</p></div>' +
+    '<div class="actions">' +
+    '<button class="btn btn-light" onclick="reloadDashboard()">&#8635; Refresh Live Data</button>' +
+    '<button class="btn btn-green" onclick="exportCsv()">&#8681; Export CSV</button>' +
+    '<a class="btn btn-ghost" href="' + escapeHtml(sheetUrl) + '" target="_blank">Open Google Sheet</a>' +
+    '</div></div>' +
+    '<div class="wrap"><div class="kpis" id="kpiGrid"></div>' +
+    '<div class="card"><div class="toolbar"><div class="filters">' +
+    '<input id="q" placeholder="Search name, email, college, roll no..." oninput="renderTable()">' +
+    '<select id="statusFilter" onchange="renderTable()">' +
+    '<option value="ALL">All Statuses</option>' +
+    '<option value="COMPLETED ALL 3">Completed All 3</option>' +
+    '<option value="TAKING TEST">Currently Taking Test</option>' +
+    '<option value="PARTIAL">Partial (1-2 Tests)</option>' +
+    '<option value="NOT STARTED">Not Started</option>' +
+    '</select>' +
+    '<select id="setFilter" onchange="renderTable()">' +
+    '<option value="ALL">All Paper Sets</option>' +
+    '<option value="SET A">Took SET A</option>' +
+    '<option value="SET B">Took SET B</option>' +
+    '<option value="SET C">Took SET C</option>' +
+    '</select></div>' +
+    '<div class="muted" id="rowCount"></div></div>' +
+    '<div class="tblwrap"><table><thead><tr>' +
+    '<th>User</th><th>College &amp; Roll No</th>' +
+    '<th>Test 1: Aptitude (Set &amp; Score)</th>' +
+    '<th>Test 2: Comprehension (Set &amp; Score)</th>' +
+    '<th>Test 3: EI &amp; SJT (Set &amp; Score)</th>' +
+    '<th>Completed</th><th>Total (/90)</th><th>Overall Status</th>' +
+    '</tr></thead><tbody id="tbody"></tbody></table></div></div></div>' +
+    '<script>' +
+    'var DASH=' + initialJson + ';' +
+    'function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}' +
+    'function renderKpis(){var s=DASH.summary;var cards=[' +
+    '["Total Users",s.totalUsers,"Registered candidates"],' +
+    '["Taking Test Now",s.inProgressUsers,"Live IN_PROGRESS"],' +
+    '["Completed All 3",s.completedAll3Users,"Finished full suite"],' +
+    '["Completed >= 1",s.completedAnyUsers,"Active test takers"],' +
+    '["Completed Tests",s.totalCompletedAttempts,"Total finished modules"],' +
+    '["Aptitude Avg",s.aptitudeAvg+" / 30","Test 1 mean"],' +
+    '["Comprehension Avg",s.comprehensionAvg+" / 30","Test 2 mean"],' +
+    '["EI & SJT Avg",s.eiAvg+" / 30","Test 3 mean"],' +
+    '["Combined Avg",s.combinedAvg+" / 90","Across test takers"]' +
+    '];document.getElementById("kpiGrid").innerHTML=cards.map(function(c){return "<div class=\\"kpi\\"><div class=\\"lbl\\">"+c[0]+"</div><div class=\\"val\\">"+c[1]+"</div><div class=\\"sub\\">"+c[2]+"</div></div>"}).join("");' +
+    'document.getElementById("updatedAt").textContent="Updated: "+s.updatedAtIst+" (Auto-synced from Google Sheets)";}' +
+    'function cellHtml(m){if(m.status==="COMPLETED"||m.status==="TIME_EXPIRED"){return "<span class=\\"set-pill\\">"+esc(m.set)+"</span><span class=\\"score\\">"+esc(m.score)+"/"+esc(m.totalMarks)+" ("+esc(m.percentage)+"%)</span><div class=\\"muted\\">"+esc(m.status)+"</div>"}' +
+    'if(m.status==="IN_PROGRESS"){return "<span class=\\"set-pill\\">"+esc(m.set)+"</span><span class=\\"badge b-prog\\">Taking Test</span>"}' +
+    'return "<span class=\\"badge b-none\\">Not Taken</span>"}' +
+    'function renderTable(){var q=(document.getElementById("q").value||"").toLowerCase();var sf=document.getElementById("statusFilter").value;var setF=document.getElementById("setFilter").value;' +
+    'var rows=DASH.users.filter(function(u){' +
+    'var hay=(u.name+" "+u.candidateId+" "+u.email+" "+u.college+" "+u.rollNumber).toLowerCase();' +
+    'if(q&&hay.indexOf(q)===-1)return false;' +
+    'if(sf==="PARTIAL"&&u.overallStatus.indexOf("PARTIAL")!==0)return false;' +
+    'else if(sf!=="ALL"&&sf!=="PARTIAL"&&u.overallStatus!==sf)return false;' +
+    'if(setF!=="ALL"&&u.aptitude.set!==setF&&u.comprehension.set!==setF&&u.ei.set!==setF)return false;' +
+    'return true;});' +
+    'document.getElementById("rowCount").textContent="Showing "+rows.length+" of "+DASH.users.length+" users";' +
+    'if(!rows.length){document.getElementById("tbody").innerHTML="<tr><td colspan=8 style=\\"text-align:center;padding:28px;color:#64748b\\">No matching users found.</td></tr>";return;}' +
+    'document.getElementById("tbody").innerHTML=rows.map(function(u){' +
+    'var ovCls=u.overallStatus==="COMPLETED ALL 3"?"b-done":(u.overallStatus==="TAKING TEST"?"b-prog":(u.testsCompleted>0?"b-part":"b-none"));' +
+    'return "<tr><td><strong>"+esc(u.name)+"</strong><div class=\\"muted\\">"+esc(u.candidateId)+" &bull; "+esc(u.email)+"</div></td>"+' +
+    '"<td>"+esc(u.college||"-")+"<div class=\\"muted\\">"+esc(u.department)+" &bull; "+esc(u.rollNumber)+"</div></td>"+' +
+    '"<td>"+cellHtml(u.aptitude)+"</td><td>"+cellHtml(u.comprehension)+"</td><td>"+cellHtml(u.ei)+"</td>"+' +
+    '"<td><strong>"+u.testsCompleted+" / 3</strong></td>"+' +
+    '"<td><strong style=\\"color:#001A9C\\">"+u.combinedScore+" / 90</strong><div class=\\"muted\\">"+u.overallPct+"%</div></td>"+' +
+    '"<td><span class=\\"badge "+ovCls+"\\">"+esc(u.overallStatus)+"</span></td></tr>";}).join("");}' +
+    'function reloadDashboard(){if(typeof google!=="undefined"&&google.script&&google.script.run){google.script.run.withSuccessHandler(function(d){DASH=d;renderKpis();renderTable();}).getDashboardData();}else{fetch("?action=getDashboardData").then(function(r){return r.json()}).then(function(j){if(j&&j.data){DASH=j.data;renderKpis();renderTable();}});}}' +
+    'function exportCsv(){var h=["Candidate_ID","Name","Email","College","Roll_No","Aptitude_Set","Aptitude_Score","Comprehension_Set","Comprehension_Score","EI_Set","EI_Score","Tests_Completed","Combined_Score_90","Overall_Pct","Status"];' +
+    'var lines=[h.join(",")].concat(DASH.users.map(function(u){return [u.candidateId,"\\""+u.name.replace(/"/g,"\\"\\"")+"\\"",u.email,"\\""+u.college.replace(/"/g,"\\"\\"")+"\\"",u.rollNumber,u.aptitude.set,u.aptitude.score!==null?u.aptitude.score:u.aptitude.status,u.comprehension.set,u.comprehension.score!==null?u.comprehension.score:u.comprehension.status,u.ei.set,u.ei.score!==null?u.ei.score:u.ei.status,u.testsCompleted,u.combinedScore,u.overallPct+"%",u.overallStatus].join(",");}));' +
+    'var a=document.createElement("a");a.href="data:text/csv;charset=utf-8,"+encodeURIComponent(lines.join("\\n"));a.download="trustgrid_dashboard.csv";a.click();}' +
+    'renderKpis();renderTable();</script></body></html>';
+
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('TRUSTGRID.AI — Live Assessment Dashboard')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }

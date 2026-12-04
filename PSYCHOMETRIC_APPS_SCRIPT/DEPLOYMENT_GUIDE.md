@@ -26,7 +26,8 @@ We have provided a single self-contained script file that automatically sets up 
 ### Step 2: Initialize Database Sheets & Authorize Email Alerts
 1. In the Apps Script toolbar function dropdown, select **`setupMasterDatabase`**.
 2. Click **Run**. Grant permissions when prompted.
-3. This creates all **16 relational database sheets** — including:
+3. This creates all **17 relational database sheets** — including:
+   - **`DB_0_Admin_Dashboard`** (tab #1: live KPI summary of total registered users, active test takers, average scores, and a per-user score + paper set matrix across Aptitude, Comprehension & EI/SJT)
    - **`DB_15_Email_Alerts`** (audit log of all sent alerts)
    - **`DB_16_User_Test_Results`** (dedicated live sheet showing which user is currently taking which test, their paper set `SET A / B / C`, live `IN_PROGRESS` / `COMPLETED` status, exact `Marks_Scored`, `Total_Marks`, `Percentage`, `Section_Wise_Marks`, and cumulative `/90` score — and automatically backfills any existing test attempts!)
    - Default Super Admin (`poojasri@trustgrid.ai`) and `Set_Code` columns on assignments, attempts, and results.
@@ -48,6 +49,7 @@ We have provided a single self-contained script file that automatically sets up 
 4. Who has access: **Anyone**.
 5. Click **Deploy** and verify the Web App URL matches [`src/config.ts`](file:///c:/Users/srimp/Downloads/Psychometric/src/config.ts).
 6. In the Admin Portal (`/admin`), open **7. Email Alerts** and click **Send Test Alert Email** to confirm end-to-end live email delivery.
+7. Open **`<WEB_APP_URL>?action=dashboard`** in your browser anytime to view the live **Apps Script Admin Dashboard** (total users, per-person scores across all 3 tests, and paper sets taken).
 
 ---
 
