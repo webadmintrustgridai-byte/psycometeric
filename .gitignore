@@ -56,6 +56,10 @@ dist/
 # Environment variables
 .env
 .env.local
+.env.*
+!.env.example
 .env.development.local
 .env.test.local
 .env.production.local
+.vercel/
+.output/

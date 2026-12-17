@@ -463,6 +463,31 @@ export const ApiService = {
     return { success: true, session };
   },
 
+  async registerAccount(details: {
+    fullName: string;
+    email: string;
+    mobileNumber: string;
+    dateOfBirth: string;
+  }) {
+    return centralAuth.register(details);
+  },
+
+  async verifySignupCode(code: string) {
+    return centralAuth.verify('signup_email_code', code);
+  },
+
+  async resendSignupCode() {
+    return centralAuth.resendSignupCode();
+  },
+
+  async forgotPassword(email: string) {
+    return centralAuth.forgotPassword(email);
+  },
+
+  async resetPassword(accessToken: string, password: string) {
+    return centralAuth.resetPassword(accessToken, password);
+  },
+
   /** False once the server no longer accepts the session that this browser remembers. */
   async isSessionValid(): Promise<boolean> {
     const session = this.getCurrentSession();

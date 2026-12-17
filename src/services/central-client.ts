@@ -11,12 +11,16 @@ export interface CentralUser {
   appRecordId?: string | null;
 }
 
-export type CentralStepName = "email_code" | "totp";
+export type CentralStepName = "email_code" | "signup_email_code" | "totp";
 
 export interface CentralReply {
   success: boolean;
   message?: string;
   step?: CentralStepName;
+  email?: string;
+  candidateId?: string;
+  verified?: boolean;
+  generatedPassword?: string;
   /** The code step is over: start again with the email and password. */
   restart?: boolean;
   /** The request may work later: the service was unreachable or busy. */
@@ -56,7 +60,7 @@ export const centralAuth = {
   login: (email: string, password: string, portal: "candidate" | "admin" | "any") =>
     post({ action: "login", email, password, portal }),
 
-  /** Creates an account for a new person. They sign in afterwards with the password made from these details. */
+  /** Creates an account for a new person and sends an email verification code. */
   register: (details: {
     fullName: string;
     email: string;
@@ -64,7 +68,14 @@ export const centralAuth = {
     dateOfBirth: string;
   }) => post({ action: "register", ...details }),
 
+  resendSignupCode: () => post({ action: "resend-signup-code" }),
+
   verify: (step: CentralStepName, code: string) => post({ action: "verify", step, code }),
+
+  forgotPassword: (email: string) => post({ action: "forgot-password", email }),
+
+  resetPassword: (accessToken: string, password: string) =>
+    post({ action: "reset-password", accessToken, password }),
 
   /** Null means signed out. Undefined means it could not be checked, for example offline. */
   async session(): Promise<CentralUser | null | undefined> {
