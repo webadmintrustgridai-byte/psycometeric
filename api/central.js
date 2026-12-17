@@ -84,7 +84,7 @@ const attemptOf = attemptId => ({ recordType: 'startAssessment', recordKey: atte
 const central = createCentralAuth({
   applicationId: 'online_testing',
   cookiePrefix: 'tgtest',
-  allowSignUp: true,
+  allowSignUp: false,
   sessionCacheMs: 15_000,
   onCandidateSignIn: openAssessmentRecord,
   actions: {
