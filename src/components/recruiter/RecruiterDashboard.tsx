@@ -178,10 +178,10 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
   };
 
   const handleClearAllRecords = () => {
-    if (window.confirm('Are you sure you want to purge all candidate records, test attempts, and responses? Assessment templates and Question Banks will remain completely intact.')) {
+    if (window.confirm('Permanently delete all candidate records, attempts and responses? This cannot be undone. Questions are not affected.')) {
       ApiService.clearAllCandidateRecords('ADM_001');
       setCandidates([]);
-      alert('All candidate records have been cleared. Ready for fresh candidate onboarding.');
+      alert('All candidate records have been deleted.');
     }
   };
 
@@ -267,7 +267,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-500 uppercase block">Scheduled</span>
             <span className="text-2xl font-black text-slate-800 mt-1 block">{scheduledAssignments}</span>
-            <span className="text-[10px] text-slate-400">Lab dates set</span>
+            <span className="text-[10px] text-slate-400">Dates set</span>
           </div>
 
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
@@ -407,18 +407,18 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
         {/* Toolbar Header */}
         <div className="p-6 border-b border-slate-200 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">Candidate Records & Assessment Lifecycle</h2>
-            <p className="text-xs text-slate-500">Supervise registration approvals, campus lab scheduling, retakes & scored results</p>
+            <h2 className="text-lg font-bold text-slate-900">Candidates</h2>
+            <p className="text-xs text-slate-500">Manage registrations, schedules, retakes and results</p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
               onClick={handleClearAllRecords}
               className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors border border-rose-200"
-              title="Purge all candidate records to start with a clean slate"
+              title="Permanently delete all candidate records"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Candidate Records</span>
+              <span>Delete all candidates</span>
             </button>
 
             <button
@@ -588,19 +588,19 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                       {/* 3 Assessments Status / Score Badges */}
                       <td className="py-4 px-4">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${apt ? 'bg-blue-50 text-blue-900 border border-blue-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 1: Aptitude">
-                            Apt: {apt ? `${apt.Score}/30${apt.Set_Code ? ` (${apt.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
+                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${cmp ? 'bg-indigo-50 text-indigo-900 border border-indigo-200' : 'bg-slate-100 text-slate-500'
+                            }`} title="Assessment 1 – Communication, English & Comprehension">
+                            A1: {cmp ? `${cmp.Score}/30${cmp.Set_Code ? ` (${cmp.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
 
-                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${cmp ? 'bg-indigo-50 text-indigo-900 border border-indigo-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 2: Comprehension">
-                            Cmp: {cmp ? `${cmp.Score}/30${cmp.Set_Code ? ` (${cmp.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
+                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${apt ? 'bg-blue-50 text-blue-900 border border-blue-200' : 'bg-slate-100 text-slate-500'
+                            }`} title="Assessment 2 – Aptitude & Reasoning">
+                            A2: {apt ? `${apt.Score}/30${apt.Set_Code ? ` (${apt.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
 
                           <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${ei ? 'bg-purple-50 text-purple-900 border border-purple-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 3: Emotional Intelligence & SJT">
-                            EI: {ei ? `${ei.Score}/30${ei.Set_Code ? ` (${ei.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
+                            }`} title="Assessment 3 – Basic Psychometric Assessment">
+                            A3: {ei ? `${ei.Score}/30${ei.Set_Code ? ` (${ei.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
                           </span>
                         </div>
                       </td>
@@ -614,7 +614,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                               setDetailModalTab('ADMIN_CONTROLS');
                             }}
                             className="p-1.5 rounded-xl text-purple-700 bg-purple-50 hover:bg-purple-100 transition-colors"
-                            title="Admin Master Controls: Edit Details, Increase Duration & Retakes"
+                            title="Edit details, duration and retakes"
                           >
                             <Sliders className="w-4 h-4" />
                           </button>
@@ -625,7 +625,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                               setDetailModalTab('PSYCHOMETRICS');
                             }}
                             className="p-1.5 rounded-xl text-slate-500 hover:text-blue-900 hover:bg-blue-50 transition-colors"
-                            title="View Full Profile Drawer"
+                            title="View full profile"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
@@ -633,7 +633,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                           <button
                             onClick={() => setScheduleModalCandidate(c)}
                             className="p-1.5 rounded-xl text-slate-500 hover:text-blue-900 hover:bg-blue-50 transition-colors"
-                            title="Schedule Lab Assessment"
+                            title="Schedule assessment"
                           >
                             <Calendar className="w-4 h-4" />
                           </button>
@@ -694,7 +694,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                 <Calendar className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Schedule Lab Assessment</h3>
+                <h3 className="text-base font-extrabold text-slate-900">Schedule assessment</h3>
                 <p className="text-xs text-slate-500">Candidate: {scheduleModalCandidate.Full_Name}</p>
               </div>
             </div>
@@ -797,13 +797,13 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Administrative Justification (Logged to Audit)</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Reason (recorded in the audit log)</label>
                 <textarea
                   rows={3}
                   required
                   value={retakeReason}
                   onChange={e => setRetakeReason(e.target.value)}
-                  placeholder="e.g. Lab workstation power outage during question 14; authorized by coordinator."
+                  placeholder="For example: power failure during question 14."
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium"
                 />
               </div>

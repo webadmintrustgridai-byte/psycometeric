@@ -4,19 +4,15 @@
  */
 
 import React from 'react';
-import { User as UserIcon, LayoutDashboard, LogOut, ShieldCheck } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { AuthSession } from '../../types';
 
 interface HeaderProps {
-  portalMode: 'ADMIN' | 'USER';
-  onPortalModeChange: (mode: 'ADMIN' | 'USER') => void;
   currentSession: AuthSession | null;
   onLogout: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  portalMode,
-  onPortalModeChange,
   currentSession,
   onLogout
 }) => {
@@ -32,11 +28,7 @@ export const Header: React.FC<HeaderProps> = ({
             <img 
               src="/trustgrid-logo.png" 
               alt="TRUSTGRID.AI Logo" 
-              className="h-9 w-auto object-contain cursor-pointer"
-              onClick={() => {
-                if (isAdmin) onPortalModeChange('ADMIN');
-                else onPortalModeChange('USER');
-              }}
+              className="h-9 w-auto object-contain"
               onError={(e) => {
                 (e.target as HTMLElement).style.display = 'none';
               }}
@@ -45,60 +37,24 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="font-extrabold text-lg text-slate-900 tracking-tight leading-none">
                 TRUSTGRID<span className="text-blue-700">.AI</span>
               </span>
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5 hidden sm:block">
                 Online Psychometric Assessment Platform
               </span>
             </div>
           </div>
 
-          {/* Dual Portal Switcher (Only visible to Admin) */}
-          {isAdmin ? (
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
-              <button
-                onClick={() => onPortalModeChange('ADMIN')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-                  portalMode === 'ADMIN'
-                    ? 'bg-blue-900 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <LayoutDashboard className="w-3.5 h-3.5" />
-                <span>Admin Portal</span>
-              </button>
-
-              <button
-                onClick={() => onPortalModeChange('USER')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-                  portalMode === 'USER'
-                    ? 'bg-blue-900 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <UserIcon className="w-3.5 h-3.5" />
-                <span>Candidate Test Portal</span>
-              </button>
-            </div>
-          ) : (
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-900 rounded-xl text-xs font-bold border border-blue-200">
-              <UserIcon className="w-3.5 h-3.5 text-blue-800" />
-              <span>Candidate Testing Workspace</span>
-            </div>
-          )}
-
           {/* User Profile Badge & Logout */}
           <div className="flex items-center gap-3">
             {currentSession && (
               <div className="flex items-center gap-2.5">
-                <div className="flex flex-col text-right">
+                <div className="hidden sm:flex flex-col text-right">
                   <span className="text-xs font-bold text-slate-900 leading-tight">
                     {currentSession.user.Full_Name}
                   </span>
                   <span className="text-[10px] font-semibold text-slate-500">
-                    {currentSession.user.Role === 'ADMIN' || currentSession.user.Role === 'SUPER_ADMIN' ? (
-                      <span className="text-blue-700 font-bold">{currentSession.user.Role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}</span>
-                    ) : (
-                      <span>Candidate ({currentSession.candidateId || 'Verified'})</span>
-                    )}
+                    {isAdmin
+                      ? (currentSession.user.Role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin')
+                      : 'Candidate'}
                   </span>
                 </div>
 
@@ -108,7 +64,8 @@ export const Header: React.FC<HeaderProps> = ({
 
                 <button
                   onClick={onLogout}
-                  title="Sign Out"
+                  title="Sign out"
+                  aria-label="Sign out"
                   className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 transition-colors ml-1"
                 >
                   <LogOut className="w-4 h-4" />

@@ -1,535 +1,117 @@
-/**
- * TRUSTGRID.AI - ONLINE PSYCHOMETRIC ASSESSMENT PLATFORM
- * AdminPortal.tsx - Unified Admin Management Console (All 6 Governance Modules)
- */
-
-import React, { useState, useEffect } from 'react';
-import { Candidate, EmailAlertRecord, EmailAlertType } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { ApiService } from '../../services/apiService';
+import { Candidate, CONSOLIDATED_ASSESSMENTS, QuestionSetCode } from '../../types';
 import { RecruiterDashboard } from '../recruiter/RecruiterDashboard';
-import { CandidateComparisonMatrix } from '../recruiter/CandidateComparisonMatrix';
 import { CandidateDetailModal } from '../recruiter/CandidateDetailModal';
 import { QuestionBankManager } from './QuestionBankManager';
-import { AdminVideoReview } from './AdminVideoReview';
-import { ReportViewerModal } from '../reports/ReportViewerModal';
-import { ApiService } from '../../services/apiService';
+import { BatchManagement } from './BatchManagement';
 import {
+  LayoutDashboard,
   Users,
-  GitCompare,
-  FileSpreadsheet,
-  Sliders,
-  BrainCircuit,
-  Video,
-  ShieldCheck,
-  Activity,
-  Download,
-  Bell,
-  Mail,
-  Send,
-  RefreshCw,
-  CheckCircle2,
-  AlertCircle
+  Boxes,
+  Layers3,
+  BookOpen,
+  ClipboardCheck,
+  Search,
+  RotateCcw
 } from 'lucide-react';
 
+type AdminTab = 'DASHBOARD' | 'CANDIDATES' | 'BATCHES' | 'SETS' | 'QUESTIONS' | 'EVALUATION';
+
 export const AdminPortal: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'CANDIDATES' | 'QUESTIONS' | 'COMPARISON' | 'VIDEOS' | 'REPORTS' | 'AUDIT' | 'ALERTS'>('CANDIDATES');
+  const [activeTab, setActiveTab] = useState<AdminTab>('DASHBOARD');
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
-  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [revision, setRevision] = useState(0);
 
-  const [emailAlerts, setEmailAlerts] = useState<EmailAlertRecord[]>(() => ApiService.getEmailAlerts());
-  const [alertFilter, setAlertFilter] = useState<'ALL' | EmailAlertType>('ALL');
-  const [isSendingTestAlert, setIsSendingTestAlert] = useState(false);
-  const [isSendingAllTestAlerts, setIsSendingAllTestAlerts] = useState(false);
-  const [isSyncingAlerts, setIsSyncingAlerts] = useState(false);
-  const [testAlertFeedback, setTestAlertFeedback] = useState<{ success: boolean; message: string; results?: any[] } | null>(null);
+  const candidates = ApiService.getCandidates();
+  const batches = ApiService.getBatches();
+  const batchCandidates = ApiService.getBatchCandidates();
+  const attempts = ApiService.getAttempts();
+  const assessments = ApiService.getAssessmentMaster();
+  const sets = ApiService.getAssessmentSets();
 
-  const adminAlertEmail = ApiService.getAdminAlertEmail();
-  const auditLogs = ApiService.getAuditLogs();
+  const stats = useMemo(() => {
+    const attended = batchCandidates.filter(r => r.Attendance_Status === 'PRESENT').length;
+    const absent = batchCandidates.filter(r => r.Attendance_Status === 'ABSENT').length;
+    const completeCounts = candidates.map(candidate => {
+      const completed = assessments.filter(assessment =>
+        attempts.some(a =>
+          a.Candidate_ID === candidate.Candidate_ID &&
+          a.Assessment_ID === assessment.Assessment_ID &&
+          (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
+        )
+      ).length;
+      return completed;
+    });
 
-  const handleRefreshAlerts = async () => {
-    setIsSyncingAlerts(true);
-    try {
-      await ApiService.pullEmailAlertsFromGas();
-      setEmailAlerts(ApiService.getEmailAlerts());
-    } finally {
-      setIsSyncingAlerts(false);
-    }
-  };
+    const assessmentCompleted = (assessmentId: string) =>
+      candidates.filter(candidate => attempts.some(a =>
+        a.Candidate_ID === candidate.Candidate_ID &&
+        a.Assessment_ID === assessmentId &&
+        (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
+      )).length;
 
-  const handleSendTestAlert = async () => {
-    setIsSendingTestAlert(true);
-    setTestAlertFeedback(null);
-    try {
-      const res = await ApiService.sendTestEmailAlert(adminAlertEmail);
-      setTestAlertFeedback(res);
-      setEmailAlerts(ApiService.getEmailAlerts());
-    } finally {
-      setIsSendingTestAlert(false);
-    }
-  };
+    return {
+      totalRegistered: candidates.length,
+      assigned: new Set(batchCandidates.map(r => r.Candidate_ID)).size,
+      batches: batches.length,
+      attended,
+      absent,
+      assessment1: assessmentCompleted('ASM_COMPREHENSION'),
+      assessment2: assessmentCompleted('ASM_APTITUDE'),
+      assessment3: assessmentCompleted('ASM_EI_SITUATIONAL'),
+      allThree: completeCounts.filter(count => count === 3).length,
+      two: completeCounts.filter(count => count === 2).length,
+      one: completeCounts.filter(count => count === 1).length,
+      notStarted: completeCounts.filter(count => count === 0).length
+    };
+  }, [candidates, batches, batchCandidates, attempts, assessments, revision]);
 
-  const handleSendAllTestAlerts = async () => {
-    setIsSendingAllTestAlerts(true);
-    setTestAlertFeedback(null);
-    try {
-      const res = await ApiService.sendAllTestEmailAlerts(adminAlertEmail);
-      setTestAlertFeedback(res);
-      await ApiService.pullEmailAlertsFromGas();
-      setEmailAlerts(ApiService.getEmailAlerts());
-    } finally {
-      setIsSendingAllTestAlerts(false);
-    }
-  };
+  const refresh = () => setRevision(v => v + 1);
 
-  useEffect(() => {
-    if (activeTab === 'ALERTS') {
-      handleRefreshAlerts();
-    }
-  }, [activeTab]);
-
-  const filteredEmailAlerts = alertFilter === 'ALL'
-    ? emailAlerts
-    : emailAlerts.filter(a => a.Alert_Type === alertFilter);
+  const tabs: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'DASHBOARD', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'CANDIDATES', label: 'Candidates', icon: <Users className="w-4 h-4" /> },
+    { id: 'BATCHES', label: 'Batch Management', icon: <Boxes className="w-4 h-4" /> },
+    { id: 'SETS', label: 'Assessment Sets', icon: <Layers3 className="w-4 h-4" /> },
+    { id: 'QUESTIONS', label: 'Question Bank', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'EVALUATION', label: 'Assessment Evaluation', icon: <ClipboardCheck className="w-4 h-4" /> }
+  ];
 
   return (
-    <div className="space-y-6">
-      
-      {/* Admin Subnav Tabs */}
-      <div className="bg-white rounded-3xl p-2 border border-slate-200 shadow-sm flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+    <div className="space-y-6" key={revision}>
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 flex items-center gap-1 overflow-x-auto">
+        {tabs.map(tab => (
           <button
-            onClick={() => setActiveTab('CANDIDATES')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'CANDIDATES'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap ${
+              activeTab === tab.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            <Users className="w-4 h-4" />
-            <span>1. Candidates & Approvals</span>
+            {tab.icon}{tab.label}
           </button>
-
-          <button
-            onClick={() => setActiveTab('QUESTIONS')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'QUESTIONS'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Sliders className="w-4 h-4" />
-            <span>2. Question Bank</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('COMPARISON')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'COMPARISON'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <GitCompare className="w-4 h-4" />
-            <span>3. Candidate Comparison</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('VIDEOS')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'VIDEOS'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Video className="w-4 h-4" />
-            <span>4. Video Review Console</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('REPORTS')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'REPORTS'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>5. Reports & PDF</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('AUDIT')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'AUDIT'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Activity className="w-4 h-4" />
-            <span>6. System Audit Log</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('ALERTS')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'ALERTS'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Bell className="w-4 h-4" />
-            <span>7. Email Alerts</span>
-            {emailAlerts.length > 0 && (
-              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                activeTab === 'ALERTS' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-900'
-              }`}>
-                {emailAlerts.length}
-              </span>
-            )}
-          </button>
-        </div>
+        ))}
       </div>
 
-      {/* TAB 1: CANDIDATES MANAGEMENT & LAB SCHEDULING */}
+      {activeTab === 'DASHBOARD' && (
+        <DashboardView candidates={candidates} batches={batches} batchCandidates={batchCandidates} attempts={attempts} stats={stats} />
+      )}
+
       {activeTab === 'CANDIDATES' && (
-        <RecruiterDashboard
-          onOpenCandidateDrawer={(c) => setSelectedCandidate(c)}
-        />
+        <RecruiterDashboard onOpenCandidateDrawer={(candidate) => setSelectedCandidate(candidate)} />
       )}
 
-      {/* TAB 2: QUESTION BANK MANAGEMENT */}
-      {activeTab === 'QUESTIONS' && (
-        <QuestionBankManager />
+      {activeTab === 'BATCHES' && <BatchManagement />}
+
+      {activeTab === 'SETS' && <AssessmentSetsView sets={sets} refresh={refresh} />}
+
+      {activeTab === 'QUESTIONS' && <QuestionBankManager />}
+
+      {activeTab === 'EVALUATION' && (
+        <EvaluationView candidates={candidates} attempts={attempts} refresh={refresh} />
       )}
 
-      {/* TAB 3: CANDIDATE COMPARISON */}
-      {activeTab === 'COMPARISON' && (
-        <CandidateComparisonMatrix />
-      )}
-
-      {/* TAB 4: CANDIDATE VIDEO REVIEW */}
-      {activeTab === 'VIDEOS' && (
-        <AdminVideoReview />
-      )}
-
-      {/* TAB 5: REPORTS & PDF EXPORTS */}
-      {activeTab === 'REPORTS' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm flex items-center justify-between">
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">Psychometric Assessment Reports & PDF Exports</h1>
-              <p className="text-xs text-slate-500 mt-1">Export official validated psychometric assessment results and trait radar charts</p>
-            </div>
-            <button
-              onClick={() => setIsReportModalOpen(true)}
-              className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-1.5"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>Open Report Viewer & PDF</span>
-            </button>
-          </div>
-
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-3">
-            <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-900 flex items-center justify-center">
-              <BrainCircuit className="w-6 h-6" />
-            </div>
-            <h3 className="font-bold text-slate-900 text-base">Standard Psychometric Report</h3>
-            <p className="text-xs text-slate-500 leading-relaxed max-w-xl">
-              Includes candidate profile, 10th/12th/College transcripts, Big Five personality profile (normed STEN 1-10 scale), aptitude deduction percentiles, situational judgment performance, and behavioural strengths.
-            </p>
-            <button
-              onClick={() => setIsReportModalOpen(true)}
-              className="px-4 py-2 bg-blue-900 text-white text-xs font-bold rounded-xl shadow-md inline-block hover:bg-blue-800"
-            >
-              Launch Interactive PDF Generator
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 6: AUDIT LOGS (DB_14_Audit_Log) */}
-      {activeTab === 'AUDIT' && (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden space-y-4">
-          <div className="p-6 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">System Audit Trail (DB_14_Audit_Log)</h2>
-              <p className="text-xs text-slate-500">Immutable chronological record of logins, registration reviews, retakes, and assessment events</p>
-            </div>
-            <span className="text-xs font-mono font-bold bg-slate-100 text-slate-700 px-3 py-1 rounded-xl">
-              {auditLogs.length} Events Logged
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
-                <tr>
-                  <th className="py-3 px-6">Timestamp</th>
-                  <th className="py-3 px-4">User & Role</th>
-                  <th className="py-3 px-4">Action</th>
-                  <th className="py-3 px-4">Entity</th>
-                  <th className="py-3 px-6">Event Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
-                {auditLogs.length > 0 ? (
-                  auditLogs.map(l => (
-                    <tr key={l.Log_ID} className="hover:bg-slate-50">
-                      <td className="py-3 px-6 text-slate-500 whitespace-nowrap">
-                        {new Date(l.Timestamp).toLocaleString()}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="font-bold text-slate-800">{l.User_ID}</span> ({l.User_Role})
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 font-semibold">
-                          {l.Action}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">
-                        {l.Entity_Type}: {l.Entity_ID}
-                      </td>
-                      <td className="py-3 px-6 text-slate-700 font-sans text-xs">
-                        {l.Details}
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-400">
-                      No audit events recorded yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 7: EMAIL ALERTS ENGINE & DISPATCH LOG (DB_15_Email_Alerts) */}
-      {activeTab === 'ALERTS' && (
-        <div className="space-y-6">
-          {/* Header & Test Trigger */}
-          <div className="bg-gradient-to-r from-blue-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-6 shadow-xl border border-blue-900/40 space-y-5">
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-white/10 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center border border-emerald-500/30">
-                  <Mail className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-base font-extrabold text-white">Automated Coordinator Email Alert Engine</h2>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                      ACTIVE
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-300 mt-1">
-                    All Registration, Exam Taking, and Test Evaluation &amp; Score alerts are automatically sent to{' '}
-                    <span className="font-mono font-bold text-white bg-white/10 px-2 py-0.5 rounded-lg">{adminAlertEmail}</span>
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleRefreshAlerts}
-                  disabled={isSyncingAlerts}
-                  className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl border border-white/15 flex items-center gap-1.5 transition-all disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAlerts ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingAlerts ? 'Syncing...' : 'Sync Sheet Logs'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSendTestAlert}
-                  disabled={isSendingTestAlert || isSendingAllTestAlerts}
-                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-md border border-blue-400/40 flex items-center gap-1.5 transition-all disabled:opacity-50"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isSendingTestAlert ? 'Sending...' : 'Send Quick Verification'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSendAllTestAlerts}
-                  disabled={isSendingAllTestAlerts || isSendingTestAlert}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-lg border border-emerald-400/40 flex items-center gap-1.5 transition-all disabled:opacity-50"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>{isSendingAllTestAlerts ? 'Sending All 6 Test Mails...' : 'Send All 6 Test Alert Mails'}</span>
-                </button>
-              </div>
-            </div>
-
-            {testAlertFeedback && (
-              <div className={`p-3.5 rounded-2xl text-xs font-semibold space-y-2 border ${
-                testAlertFeedback.success
-                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
-                  : 'bg-rose-500/15 border-rose-400/40 text-rose-200'
-              }`}>
-                <div className="flex items-center gap-2">
-                  {testAlertFeedback.success ? (
-                    <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-300" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-300" />
-                  )}
-                  <span>{testAlertFeedback.message}</span>
-                </div>
-                {Array.isArray(testAlertFeedback.results) && testAlertFeedback.results.length > 0 && (
-                  <ul className="pl-6 space-y-1 text-[11px] font-normal list-disc">
-                    {testAlertFeedback.results.map((r: any, idx: number) => (
-                      <li key={idx}>
-                        <span className="font-semibold">{r.step}</span>: {r.status}{r.error ? ` (${r.error})` : ''}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {/* 3 Active Alert Triggers */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-blue-300">1. Registration Alert</span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Fires instantly on every candidate sign-up with personal details, college, roll number, 10th/12th marks, CGPA, and entrance exams.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">2. Exam Taking Alert</span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Fires the moment any user begins an exam — specifies which test they started, which paper set (SET A / B / C), start time, and deadline.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-300">3. Evaluation &amp; Score Alert</span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Fires upon test completion &amp; video reviews with final score (/30), %, STEN, test taken, paper set, section breakdown, all-3-test total (/90), and Q1–Q30 audit.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Alert History Table */}
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Dispatched Email Alerts Log (DB_15_Email_Alerts)</h3>
-                <p className="text-xs text-slate-500">Chronological record of alerts routed to {adminAlertEmail}</p>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {(['ALL', 'REGISTRATION', 'EXAM_STARTED', 'EVALUATION_COMPLETED', 'VIDEO_EVALUATION'] as const).map(f => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setAlertFilter(f)}
-                    className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-all ${
-                      alertFilter === f
-                        ? 'bg-blue-900 text-white shadow-sm'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {f === 'ALL' ? 'All' : f.replace(/_/g, ' ')}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
-                  <tr>
-                    <th className="py-3 px-5">Timestamp</th>
-                    <th className="py-3 px-4">Alert Type</th>
-                    <th className="py-3 px-4">Candidate</th>
-                    <th className="py-3 px-4">Test &amp; Paper Set</th>
-                    <th className="py-3 px-4">Score / Outcome</th>
-                    <th className="py-3 px-5">Recipient &amp; Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredEmailAlerts.length > 0 ? (
-                    filteredEmailAlerts.map(a => {
-                      const badgeCls =
-                        a.Alert_Type === 'REGISTRATION'
-                          ? 'bg-blue-50 text-blue-900 border-blue-200'
-                          : a.Alert_Type === 'EXAM_STARTED'
-                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                          : a.Alert_Type === 'EVALUATION_COMPLETED'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : a.Alert_Type === 'VIDEO_EVALUATION'
-                          ? 'bg-purple-50 text-purple-800 border-purple-200'
-                          : 'bg-slate-100 text-slate-700 border-slate-200';
-                      const tsLabel = isNaN(Date.parse(a.Timestamp)) ? a.Timestamp : new Date(a.Timestamp).toLocaleString();
-                      return (
-                        <tr key={a.Alert_ID} className="hover:bg-slate-50/70">
-                          <td className="py-3.5 px-5 text-[11px] font-mono text-slate-500 whitespace-nowrap">
-                            {tsLabel}
-                          </td>
-                          <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${badgeCls}`}>
-                              {a.Alert_Type.replace(/_/g, ' ')}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="font-bold text-slate-900 block">{a.Candidate_Name}</span>
-                            <span className="text-[11px] font-mono text-slate-400 block">
-                              {a.Candidate_ID}{a.Candidate_Email ? ` • ${a.Candidate_Email}` : ''}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="font-semibold text-slate-800 block">{a.Assessment_Name || '—'}</span>
-                            {a.Set_Code && (
-                              <span className="inline-block mt-0.5 text-[10px] font-black uppercase px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200">
-                                {a.Set_Code.replace('_', ' ')}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="font-extrabold text-blue-900 block">{a.Score_Summary || '—'}</span>
-                            <span className="text-[11px] text-slate-500 block max-w-xs truncate" title={a.Details}>
-                              {a.Details}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-5">
-                            <span className="text-[11px] font-mono text-slate-600 block">{a.Recipient_Email}</span>
-                            <span className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold ${
-                              a.Delivery_Status === 'FAILED'
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            }`}>
-                              {a.Delivery_Status}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={6} className="py-10 text-center text-xs text-slate-400">
-                        No email alerts recorded yet. Click &ldquo;Send Test Alert Email&rdquo; above or register/complete an exam to see live alerts here.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* DETAIL MODAL */}
       {selectedCandidate && (
         <CandidateDetailModal
           candidate={selectedCandidate}
@@ -537,15 +119,262 @@ export const AdminPortal: React.FC = () => {
           onClose={() => setSelectedCandidate(null)}
         />
       )}
+    </div>
+  );
+};
 
-      {/* REPORT VIEWER MODAL */}
-      {isReportModalOpen && (
-        <ReportViewerModal
-          isOpen={isReportModalOpen}
-          onClose={() => setIsReportModalOpen(false)}
-        />
-      )}
+interface DashboardProps {
+  candidates: Candidate[];
+  batches: any[];
+  batchCandidates: any[];
+  attempts: any[];
+  stats: Record<string, number>;
+}
 
+const DashboardView: React.FC<DashboardProps> = ({ candidates, batches, batchCandidates, attempts, stats }) => {
+  const [batchFilter, setBatchFilter] = useState('');
+  const [setFilter, setSetFilter] = useState('');
+  const [labFilter, setLabFilter] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
+  const [attendanceFilter, setAttendanceFilter] = useState('');
+  const [completionFilter, setCompletionFilter] = useState('');
+  const [search, setSearch] = useState('');
+
+  const rows = candidates.map(candidate => {
+    const row = batchCandidates.find(r => r.Candidate_ID === candidate.Candidate_ID);
+    const batch = batches.find(b => b.Batch_ID === row?.Batch_ID);
+    const statuses = CONSOLIDATED_ASSESSMENTS.map(({ assessmentId: id }) => {
+      const attempt = attempts.find(a =>
+        a.Candidate_ID === candidate.Candidate_ID &&
+        a.Assessment_ID === id &&
+        (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
+      );
+      return attempt ? 'Completed' : 'Pending';
+    });
+    const completedCount = statuses.filter(status => status === 'Completed').length;
+    return { candidate, batch, row, statuses, completedCount };
+  });
+
+  const filtered = rows.filter(row => {
+    const term = search.toLowerCase();
+    if (term && !row.candidate.Full_Name.toLowerCase().includes(term) && !row.candidate.Candidate_ID.toLowerCase().includes(term)) return false;
+    if (batchFilter && row.batch?.Batch_ID !== batchFilter) return false;
+    if (setFilter && row.row?.Assigned_Set !== setFilter) return false;
+    if (labFilter && row.batch?.Laboratory_Name !== labFilter) return false;
+    if (dateFilter && row.batch?.Assessment_Date !== dateFilter) return false;
+    if (attendanceFilter && row.row?.Attendance_Status !== attendanceFilter) return false;
+    if (completionFilter === 'ZERO' && row.completedCount !== 0) return false;
+    if (completionFilter === 'ONE' && row.completedCount !== 1) return false;
+    if (completionFilter === 'TWO' && row.completedCount !== 2) return false;
+    if (completionFilter === 'ALL' && row.completedCount !== 3) return false;
+    return true;
+  });
+
+  const kpis = [
+    ['Total Registered Candidates', stats.totalRegistered],
+    ['Total Assigned Candidates', stats.assigned],
+    ['Total Batches', stats.batches],
+    ['Total Candidates Attended', stats.attended],
+    ['Total Candidates Absent', stats.absent],
+    ['Assessment 1 Completed', stats.assessment1],
+    ['Assessment 2 Completed', stats.assessment2],
+    ['Assessment 3 Completed', stats.assessment3],
+    ['All Three Assessments Completed', stats.allThree],
+    ['Two Assessments Completed', stats.two],
+    ['One Assessment Completed', stats.one],
+    ['Assessments Not Started', stats.notStarted]
+  ];
+
+  const labNames = Array.from(new Set(batches.map(b => b.Laboratory_Name).filter(Boolean)));
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+        {kpis.map(([label, value]) => (
+          <div key={String(label)} className="bg-white border border-slate-200 rounded-2xl p-4">
+            <p className="text-xs font-bold text-slate-500">{label}</p>
+            <p className="text-2xl font-black text-slate-900 mt-2">{value}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-2xl p-5">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <h2 className="font-black text-slate-900">Candidate completion monitoring</h2>
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search candidate" className="pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-sm" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2 mb-4">
+          <select value={batchFilter} onChange={e => setBatchFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
+            <option value="">All batches</option>
+            {batches.map(batch => <option key={batch.Batch_ID} value={batch.Batch_ID}>{batch.Batch_ID}</option>)}
+          </select>
+          <select value={setFilter} onChange={e => setSetFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
+            <option value="">All sets</option>
+            {['SET_A', 'SET_B', 'SET_C'].map(set => <option key={set} value={set}>{set.replace('_', ' ')}</option>)}
+          </select>
+          <select value={labFilter} onChange={e => setLabFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
+            <option value="">All laboratories</option>
+            {labNames.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+          <input type="date" value={dateFilter} onChange={e => setDateFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs" />
+          <select value={attendanceFilter} onChange={e => setAttendanceFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
+            <option value="">Attendance</option>
+            <option value="PRESENT">Present</option>
+            <option value="ABSENT">Absent</option>
+            <option value="NOT_MARKED">Not marked</option>
+          </select>
+          <select value={completionFilter} onChange={e => setCompletionFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
+            <option value="">Completion</option>
+            <option value="ZERO">0 assessments</option>
+            <option value="ONE">1 assessment</option>
+            <option value="TWO">2 assessments</option>
+            <option value="ALL">All 3 assessments</option>
+          </select>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-500">
+              <tr>
+                <th className="p-3 text-left">Candidate</th>
+                <th className="p-3 text-left">Batch</th>
+                <th className="p-3 text-left">Set</th>
+                <th className="p-3 text-left">Assessment 1</th>
+                <th className="p-3 text-left">Assessment 2</th>
+                <th className="p-3 text-left">Assessment 3</th>
+                <th className="p-3 text-left">Completion</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(row => (
+                <tr key={row.candidate.Candidate_ID} className="border-t border-slate-100">
+                  <td className="p-3"><span className="font-bold">{row.candidate.Full_Name}</span><span className="block text-xs text-slate-500">{row.candidate.Candidate_ID}</span></td>
+                  <td className="p-3">{row.batch?.Batch_ID || '-'}</td>
+                  <td className="p-3">{row.row?.Assigned_Set?.replace('_', ' ') || '-'}</td>
+                  {row.statuses.map((status, index) => <td key={`${row.candidate.Candidate_ID}-${index}`} className="p-3">{status}</td>)}
+                  <td className="p-3 font-bold">{row.completedCount}/3</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AssessmentSetsView: React.FC<{ sets: any[]; refresh: () => void }> = ({ sets, refresh }) => {
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [message, setMessage] = useState('');
+
+  const createSet = (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      const normalizedCode = code.trim().startsWith('SET_') ? code.trim().toUpperCase() : `SET_${code.trim().toUpperCase()}`;
+      ApiService.createAssessmentSet({
+        Set_Code: normalizedCode as QuestionSetCode,
+        Set_Name: name,
+        Description: 'Assessment package',
+        Status: 'ACTIVE'
+      });
+      setName('');
+      setCode('');
+      setMessage('Assessment set created.');
+      refresh();
+    } catch (error: any) {
+      setMessage(error.message);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <form onSubmit={createSet} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <h2 className="font-black text-slate-900">Create additional set</h2>
+        {message && <p className="text-sm text-blue-800">{message}</p>}
+        <input required value={name} onChange={e => setName(e.target.value)} placeholder="Set name" className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        <input required value={code} onChange={e => setCode(e.target.value)} placeholder="Set code, for example D" className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        <button className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold">Create set</button>
+      </form>
+      <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5">
+        <h2 className="font-black text-slate-900 mb-4">Assessment packages</h2>
+        <div className="space-y-3">
+          {sets.map(set => (
+            <div key={set.Set_ID} className="border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3">
+              <div><p className="font-bold text-slate-900">{set.Set_Name}</p><p className="text-xs text-slate-500">{set.Set_Code.replace('_', ' ')}</p></div>
+              <button onClick={() => { ApiService.updateAssessmentSet(set.Set_ID, { Status: set.Status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE' }); refresh(); }} className={`px-3 py-2 rounded-lg text-xs font-bold ${set.Status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                {set.Status}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const EvaluationView: React.FC<{ candidates: Candidate[]; attempts: any[]; refresh: () => void }> = ({ candidates, attempts, refresh }) => {
+  const [search, setSearch] = useState('');
+  const [message, setMessage] = useState('');
+
+  const resetAttempt = (candidateId: string, assessmentId: string) => {
+    ApiService.adminOverrideAssessment(candidateId, assessmentId, 'ADM_001', {
+      resetAttempt: true,
+      unlockRetake: true,
+      reason: 'Authorized administrator reset'
+    });
+    setMessage('Assessment reset and available for an authorized retake.');
+    refresh();
+  };
+
+  const filtered = candidates.filter(candidate =>
+    !search || candidate.Full_Name.toLowerCase().includes(search.toLowerCase()) || candidate.Candidate_ID.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-black text-slate-900">Assessment evaluation</h2>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search candidate" className="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+      </div>
+      {message && <p className="text-sm text-blue-800">{message}</p>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="p-3 text-left">Candidate</th><th className="p-3 text-left">Set</th><th className="p-3 text-left">Assessment</th><th className="p-3 text-left">Start / Submission</th><th className="p-3 text-left">Status</th><th className="p-3 text-left">Response summary</th><th className="p-3 text-left">Action</th></tr></thead>
+          <tbody>
+            {filtered.map(candidate => {
+              const candidateAttempts = attempts.filter(a => a.Candidate_ID === candidate.Candidate_ID);
+              if (candidateAttempts.length === 0) {
+                return (
+                  <tr key={candidate.Candidate_ID} className="border-t border-slate-100">
+                    <td className="p-3 font-bold">{candidate.Full_Name}<span className="block text-xs text-slate-500">{candidate.Candidate_ID}</span></td>
+                    <td className="p-3">{ApiService.getCandidateAssignedSet(candidate.Candidate_ID)?.replace('_', ' ') || '-'}</td>
+                    <td className="p-3">-</td><td className="p-3">-</td><td className="p-3">Not Started</td><td className="p-3">-</td><td className="p-3">-</td>
+                  </tr>
+                );
+              }
+              return candidateAttempts.map(attempt => (
+                <tr key={attempt.Attempt_ID} className="border-t border-slate-100">
+                  <td className="p-3 font-bold">{candidate.Full_Name}<span className="block text-xs text-slate-500">{candidate.Candidate_ID}</span></td>
+                  <td className="p-3">{attempt.Set_Code?.replace('_', ' ') || '-'}</td>
+                  <td className="p-3">{CONSOLIDATED_ASSESSMENTS.find(a => a.assessmentId === attempt.Assessment_ID)?.name || attempt.Assessment_ID}</td>
+                  <td className="p-3 text-xs">{attempt.Start_Timestamp}<br />{attempt.End_Timestamp || '-'}</td>
+                  <td className="p-3">{attempt.Attempt_Status}</td>
+                  <td className="p-3">{attempt.Answered_Questions}/{attempt.Total_Questions} answered<br />Score: {attempt.Score}/{attempt.Total_Marks}</td>
+                  <td className="p-3">
+                    <button onClick={() => resetAttempt(candidate.Candidate_ID, attempt.Assessment_ID)} className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 text-xs font-bold">
+                      <RotateCcw className="w-3 h-3" />Reset
+                    </button>
+                  </td>
+                </tr>
+              ));
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };

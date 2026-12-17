@@ -29,7 +29,13 @@ import {
   SystemAuditLog,
   QuestionSetCode,
   EmailAlertRecord,
-  EmailAlertType
+  EmailAlertType,
+  AssessmentSet,
+  AssessmentBatch,
+  BatchCandidate,
+  CandidateDashboard,
+  CandidateAssessmentStatus,
+  CONSOLIDATED_ASSESSMENTS
 } from '../types';
 import {
   INITIAL_CANDIDATES,
@@ -44,8 +50,9 @@ import {
   INITIAL_ATTEMPTS,
   INITIAL_QUESTIONS
 } from '../data/initialSeedData';
-import { GOOGLE_APPS_SCRIPT_URL, GOOGLE_SPREADSHEET_ID, ADMIN_ALERT_EMAIL } from '../config';
+import { ADMIN_ALERT_EMAIL } from '../config';
 import { ScoringEngine } from './scoringEngine';
+import { centralAuth, CentralStepName, CentralUser } from './central-client';
 
 const STORAGE_KEYS = {
   CANDIDATES: 'tg_db_1_candidates_v5',
@@ -65,8 +72,11 @@ const STORAGE_KEYS = {
   EMAIL_ALERTS: 'tg_db_15_email_alerts_v5',
   ACTIVE_SESSION: 'tg_active_session_v5',
   CONSENTS: 'tg_consents_v5',
-  GAS_CONFIG: 'tg_gas_config_v5',
+  SYNC_QUEUE: 'tg_sync_queue_v1',
   ASSESSMENT_LIVE_STATE: 'tg_assessment_live_state_v5'
+  ,ASSESSMENT_SETS: 'tg_assessment_sets_v1'
+  ,BATCHES: 'tg_assessment_batches_v1'
+  ,BATCH_CANDIDATES: 'tg_batch_candidates_v1'
 };
 
 // Automatic cleanup of legacy cached seed data
@@ -75,7 +85,7 @@ if (typeof window !== 'undefined' && window.localStorage) {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('tg_') && !k.endsWith('_v5')) {
+      if (k && k.startsWith('tg_') && !Object.values(STORAGE_KEYS).includes(k)) {
         keysToRemove.push(k);
       }
     }
@@ -104,40 +114,12 @@ function saveStorage<T>(key: string, data: T): void {
   }
 }
 
-export interface GasConfig {
-  webAppUrl: string;
-  spreadsheetId: string;
-  autoSync: boolean;
-  isConnected: boolean;
-  lastSync?: string;
-}
+type PendingSync = { owner: string; body: Record<string, any> };
 
 export const ApiService = {
   // ==========================================
-  // GOOGLE APPS SCRIPT SETTINGS & SYNC
+  // GOOGLE APPS SCRIPT SYNC
   // ==========================================
-  getGasConfig(): GasConfig {
-    const config = loadStorage<GasConfig>(STORAGE_KEYS.GAS_CONFIG, {
-      webAppUrl: GOOGLE_APPS_SCRIPT_URL || '',
-      spreadsheetId: GOOGLE_SPREADSHEET_ID || '',
-      autoSync: Boolean(GOOGLE_APPS_SCRIPT_URL),
-      isConnected: Boolean(GOOGLE_APPS_SCRIPT_URL)
-    });
-    if (GOOGLE_APPS_SCRIPT_URL) {
-      config.webAppUrl = GOOGLE_APPS_SCRIPT_URL;
-      config.isConnected = true;
-      config.autoSync = true;
-    }
-    if (GOOGLE_SPREADSHEET_ID) {
-      config.spreadsheetId = GOOGLE_SPREADSHEET_ID;
-    }
-    return config;
-  },
-
-  saveGasConfig(config: GasConfig): void {
-    saveStorage(STORAGE_KEYS.GAS_CONFIG, config);
-  },
-
   sanitizeForGas(value: any): any {
     if (typeof value === 'string') {
       if (value.startsWith('data:') && value.length > 1000) {
@@ -161,70 +143,64 @@ export const ApiService = {
     return value;
   },
 
+  /** Sends a change to the server, which saves it in Supabase and then in Google Sheets. */
   async syncToGas(action: string, payload: any): Promise<void> {
-    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
-    if (!targetUrl) return;
-
-    try {
-      const sanitizedPayload = this.sanitizeForGas(payload);
-      await fetch(targetUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        mode: 'no-cors',
-        body: JSON.stringify({ action, ...sanitizedPayload })
-      });
-      console.log(`[GAS Sync] Dispatched ${action} to Google Apps Script`);
-    } catch (err) {
-      console.warn(`[GAS Sync] Failed dispatching ${action}:`, err);
+    const owner = this.getCurrentSession()?.user.User_ID;
+    if (!owner) return;
+    const body = { action, ...this.sanitizeForGas(payload) };
+    const reply = await centralAuth.sheet(body);
+    if (reply.isTemporary) {
+      const queue = loadStorage<PendingSync[]>(STORAGE_KEYS.SYNC_QUEUE, []);
+      saveStorage(STORAGE_KEYS.SYNC_QUEUE, [...queue, { owner, body }].slice(-500));
+    } else {
+      if (!reply.success) console.warn(`[Sync] ${action} was refused:`, reply.message);
+      await this.flushSyncQueue();
     }
   },
 
-  async pingGasBackend(url: string): Promise<{ success: boolean; message: string }> {
-    try {
-      const resp = await fetch(url + (url.includes('?') ? '&' : '?') + 'action=healthCheck');
-      const data = await resp.json();
-      if (data && data.success) {
-        return { success: true, message: 'Connected to TRUSTGRID.AI Apps Script backend v' + (data.data?.version || '4.0.0') };
+  /** Sends again what could not be sent while the connection was down. */
+  async flushSyncQueue(): Promise<void> {
+    const owner = this.getCurrentSession()?.user.User_ID;
+    const queue = loadStorage<PendingSync[]>(STORAGE_KEYS.SYNC_QUEUE, []);
+    if (!owner || !queue.some(item => item.owner === owner)) return;
+    saveStorage(STORAGE_KEYS.SYNC_QUEUE, queue.filter(item => item.owner !== owner));
+    const mine = queue.filter(item => item.owner === owner);
+    for (let i = 0; i < mine.length; i++) {
+      const reply = await centralAuth.sheet(mine[i].body);
+      if (reply.isTemporary) {
+        const added = loadStorage<PendingSync[]>(STORAGE_KEYS.SYNC_QUEUE, []);
+        saveStorage(STORAGE_KEYS.SYNC_QUEUE, [...mine.slice(i), ...added]);
+        return;
       }
-      return { success: false, message: data.error || 'Server responded with an error.' };
-    } catch (err: any) {
-      return { success: false, message: 'Network request failed: ' + (err.message || 'Check deployment URL.') };
     }
   },
 
+  /** A candidate receives only their own record; the administrator receives all of them. */
   async pullAllFromGas(): Promise<{ success: boolean; count: number }> {
-    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
-    if (!targetUrl || typeof window === 'undefined') return { success: false, count: 0 };
+    if (typeof window === 'undefined' || !this.getCurrentSession()) return { success: false, count: 0 };
+    await this.flushSyncQueue();
 
-    try {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${targetUrl}${sep}action=getCandidates`);
-      if (!resp.ok) return { success: false, count: 0 };
-      const json = await resp.json();
-      if (json && json.success && Array.isArray(json.data)) {
-        const local = loadStorage<Candidate[]>(STORAGE_KEYS.CANDIDATES, []);
-        const map = new Map<string, Candidate>();
-        local.forEach(c => {
-          if (c.Candidate_ID) map.set(c.Candidate_ID, c);
+    const json = await centralAuth.sheet({ action: 'getCandidates' });
+    if (!json.success || !Array.isArray(json.data)) return { success: false, count: 0 };
+    this.mergeCandidates(json.data);
+    return { success: true, count: json.data.length };
+  },
+
+  mergeCandidates(remoteRows: any[]): void {
+    const local = loadStorage<Candidate[]>(STORAGE_KEYS.CANDIDATES, []);
+    const map = new Map<string, Candidate>();
+    local.forEach(c => {
+      if (c.Candidate_ID) map.set(c.Candidate_ID, c);
+    });
+    remoteRows.forEach((remote: any) => {
+      if (remote.Candidate_ID) {
+        map.set(remote.Candidate_ID, {
+          ...map.get(remote.Candidate_ID),
+          ...remote
         });
-        json.data.forEach((remote: any) => {
-          if (remote.Candidate_ID) {
-            map.set(remote.Candidate_ID, {
-              ...map.get(remote.Candidate_ID),
-              ...remote
-            });
-          }
-        });
-        const merged = Array.from(map.values());
-        saveStorage(STORAGE_KEYS.CANDIDATES, merged);
-        console.log(`[GAS Pull] Synced ${json.data.length} candidates from Google Sheets`);
-        return { success: true, count: json.data.length };
       }
-      return { success: false, count: 0 };
-    } catch (err) {
-      console.warn('[GAS Pull] Failed to pull candidates:', err);
-      return { success: false, count: 0 };
-    }
+    });
+    saveStorage(STORAGE_KEYS.CANDIDATES, Array.from(map.values()));
   },
 
   // ==========================================
@@ -300,14 +276,10 @@ export const ApiService = {
   },
 
   async pullEmailAlertsFromGas(): Promise<{ success: boolean; count: number }> {
-    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
-    if (!targetUrl || typeof window === 'undefined') return { success: false, count: 0 };
+    if (typeof window === 'undefined') return { success: false, count: 0 };
 
     try {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${targetUrl}${sep}action=getEmailAlerts`);
-      if (!resp.ok) return { success: false, count: 0 };
-      const json = await resp.json();
+      const json = await centralAuth.sheet({ action: 'getEmailAlerts' });
       if (json && json.success && Array.isArray(json.data)) {
         const local = this.getEmailAlerts();
         const remoteMapped: EmailAlertRecord[] = json.data.map((r: any) => ({
@@ -344,15 +316,8 @@ export const ApiService = {
   },
 
   async sendAllTestEmailAlerts(recipientEmail: string = ADMIN_ALERT_EMAIL): Promise<{ success: boolean; message: string; results?: any[] }> {
-    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
-    if (!targetUrl) {
-      return { success: false, message: 'Google Apps Script Web App URL is not configured.' };
-    }
-
     try {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${targetUrl}${sep}action=sendAllTestEmails&recipientEmail=${encodeURIComponent(recipientEmail)}`);
-      const json = await resp.json();
+      const json = await centralAuth.sheet({ action: 'sendAllTestEmails', recipientEmail });
       if (json && json.success && json.data) {
         const results = Array.isArray(json.data.results) ? json.data.results : [];
         const sentCount = Number(json.data.sentCount) || 0;
@@ -387,15 +352,8 @@ export const ApiService = {
   },
 
   async sendTestEmailAlert(recipientEmail: string = ADMIN_ALERT_EMAIL): Promise<{ success: boolean; message: string }> {
-    const targetUrl = GOOGLE_APPS_SCRIPT_URL || this.getGasConfig().webAppUrl;
-    if (!targetUrl) {
-      return { success: false, message: 'Google Apps Script Web App URL is not configured.' };
-    }
-
     try {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${targetUrl}${sep}action=testEmailAlert&recipientEmail=${encodeURIComponent(recipientEmail)}`);
-      const json = await resp.json();
+      const json = await centralAuth.sheet({ action: 'testEmailAlert', recipientEmail });
       if (json && json.success) {
         this.recordEmailAlert({
           Alert_Type: 'TEST_ALERT',
@@ -449,95 +407,75 @@ export const ApiService = {
     }
   },
 
-  async login(email: string, role: Role, password?: string): Promise<{ success: boolean; session?: AuthSession; message?: string }> {
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (role === 'ADMIN' || role === 'SUPER_ADMIN') {
-      const ADMIN_EMAIL = 'poojasri@trustgrid.ai';
-      const ADMIN_PASSWORD = 'Pooj@2004*';
-
-      if (cleanEmail !== ADMIN_EMAIL || password !== ADMIN_PASSWORD) {
-        return {
-          success: false,
-          message: 'Invalid administrator email or password. Access denied.'
-        };
-      }
-
-      const adminUser: User = {
-        User_ID: 'USR_ADMIN_001',
-        Organization_ID: 'ORG_000001',
-        Full_Name: 'Poojasri',
-        Email: ADMIN_EMAIL,
-        Role: 'SUPER_ADMIN',
-        Status: 'ACTIVE',
-        Created_At: new Date().toISOString()
-      };
-
-      const session: AuthSession = {
-        user: adminUser,
-        token: `TOK_${Math.random().toString(36).substr(2, 10).toUpperCase()}`,
-        loginTime: new Date().toISOString()
-      };
-
-      saveStorage(STORAGE_KEYS.ACTIVE_SESSION, session);
-      this.logAudit(adminUser.User_ID, adminUser.Role, 'ADMIN_LOGIN', 'ADMIN', adminUser.User_ID, 'Administrator authenticated successfully');
-
-      return { success: true, session };
-    } else {
-      // Candidate Login (Lookup candidates registered via Sign Up or created by Administrator)
-      let candidates = this.getCandidates();
-      let matched = candidates.find(c => 
-        (c.Primary_Email && c.Primary_Email.toLowerCase() === cleanEmail) || 
-        (c.Email && c.Email.toLowerCase() === cleanEmail) ||
-        (c.Candidate_ID && c.Candidate_ID.toLowerCase() === cleanEmail) ||
-        (c.College_ID_Number && c.College_ID_Number.toLowerCase() === cleanEmail) ||
-        (c.Full_Name && c.Full_Name.toLowerCase() === cleanEmail)
-      );
-
-      // If candidate is not found in local browser storage, pull directly from Google Sheets
-      if (!matched) {
-        try {
-          await this.pullAllFromGas();
-          candidates = this.getCandidates();
-          matched = candidates.find(c => 
-            (c.Primary_Email && c.Primary_Email.toLowerCase() === cleanEmail) || 
-            (c.Email && c.Email.toLowerCase() === cleanEmail) ||
-            (c.Candidate_ID && c.Candidate_ID.toLowerCase() === cleanEmail) ||
-            (c.College_ID_Number && c.College_ID_Number.toLowerCase() === cleanEmail) ||
-            (c.Full_Name && c.Full_Name.toLowerCase() === cleanEmail)
-          );
-        } catch (_) {}
-      }
-
-      if (!matched) {
-        return {
-          success: false,
-          message: 'Candidate account not found. Please click the "Sign Up" tab above to register your profile.'
-        };
-      }
-
-      const candidateUser: User = {
-        User_ID: matched.Candidate_ID,
-        Organization_ID: 'ORG_000001',
-        Full_Name: matched.Full_Name,
-        Email: matched.Primary_Email || matched.Email,
-        Role: 'CANDIDATE',
-        Status: 'ACTIVE',
-        Created_At: matched.Registration_Date
-      };
-
-      const session: AuthSession = {
-        user: candidateUser,
-        candidateId: matched.Candidate_ID,
-        token: `TOK_${Math.random().toString(36).substr(2, 10).toUpperCase()}`,
-        loginTime: new Date().toISOString()
-      };
-
-      saveStorage(STORAGE_KEYS.ACTIVE_SESSION, session);
-      this.logAudit(candidateUser.User_ID, 'CANDIDATE', 'CANDIDATE_LOGIN', 'CANDIDATE', matched.Candidate_ID, 'Candidate logged in');
-
-      return { success: true, session };
+  /** With a code this completes the sign-in that the email and password started. */
+  async login(
+    email: string,
+    role: Role,
+    password = '',
+    code?: string
+  ): Promise<{
+    success: boolean;
+    session?: AuthSession;
+    message?: string;
+    step?: CentralStepName;
+    restart?: boolean;
+  }> {
+    const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+    const reply = code
+      ? await centralAuth.verify(isAdmin ? 'totp' : 'email_code', code)
+      : await centralAuth.login(email.trim(), password, isAdmin ? 'admin' : 'candidate');
+    if (!reply.success || !reply.user) {
+      return { success: false, step: reply.step, restart: reply.restart, message: reply.message };
     }
+
+    const signedIn = reply.user;
+    const now = new Date().toISOString();
+    const userId = isAdmin ? 'USR_ADMIN_001' : reply.candidate.Candidate_ID;
+    const session: AuthSession = {
+      user: {
+        User_ID: userId,
+        Organization_ID: 'ORG_000001',
+        Full_Name: signedIn.fullName,
+        Email: signedIn.email,
+        Role: isAdmin ? 'SUPER_ADMIN' : 'CANDIDATE',
+        Status: 'ACTIVE',
+        Created_At: (!isAdmin && reply.candidate.Registration_Date) || now
+      },
+      ...(isAdmin ? {} : { candidateId: userId }),
+      // The real session is an HttpOnly cookie that scripts cannot read.
+      token: '',
+      loginTime: now
+    };
+    if (!isAdmin) {
+      // Records of other candidates do not belong in a candidate's browser.
+      saveStorage(STORAGE_KEYS.CANDIDATES, this.getCandidates().filter(c => c.Candidate_ID === userId));
+      this.mergeCandidates([reply.candidate]);
+    }
+    saveStorage(STORAGE_KEYS.ACTIVE_SESSION, session);
+    this.logAudit(
+      userId,
+      session.user.Role,
+      isAdmin ? 'ADMIN_LOGIN' : 'CANDIDATE_LOGIN',
+      isAdmin ? 'ADMIN' : 'CANDIDATE',
+      userId,
+      isAdmin ? 'Administrator authenticated successfully' : 'Candidate logged in'
+    );
+    return { success: true, session };
+  },
+
+  /** False once the server no longer accepts the session that this browser remembers. */
+  async isSessionValid(): Promise<boolean> {
+    const session = this.getCurrentSession();
+    if (!session) return false;
+    const user: CentralUser | null | undefined = await centralAuth.session();
+    // Offline is not signed out: an exam in progress continues.
+    if (user === undefined) return true;
+    const isValid =
+      session.user.Role === 'CANDIDATE'
+        ? user?.role === 'candidate' && user.appRecordId === session.candidateId
+        : user?.role === 'super_admin';
+    if (!isValid) localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+    return isValid;
   },
 
   logout(): void {
@@ -546,6 +484,7 @@ export const ApiService = {
       this.logAudit(session.user.User_ID, session.user.Role, 'LOGOUT', 'USER', session.user.User_ID, 'User session terminated');
     }
     localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+    void centralAuth.logout();
   },
 
   // ==========================================
@@ -582,7 +521,7 @@ export const ApiService = {
       Email: (data.Primary_Email || data.Email || '').trim().toLowerCase(),
       Mobile_Number: data.Mobile_Number?.trim() || '',
       WhatsApp_Number: data.WhatsApp_Number?.trim() || data.Mobile_Number?.trim() || '',
-      Date_of_Birth: data.Date_of_Birth || '2004-01-01',
+      Date_of_Birth: data.Date_of_Birth || '',
       Gender: data.Gender || 'PREFER_NOT_TO_SAY',
       College_Name: data.College_Name?.trim() || 'Campus Engineering Institute',
       Department: data.Department?.trim() || 'Computer Science & Engineering',
@@ -751,7 +690,7 @@ export const ApiService = {
         Email: cleanEmail,
         Mobile_Number: data.mobile.trim(),
         WhatsApp_Number: data.mobile.trim(),
-        Date_of_Birth: data.dob || '2004-01-01',
+        Date_of_Birth: data.dob || '',
         Gender: data.gender || 'PREFER_NOT_TO_SAY',
         College_Name: data.collegeName.trim(),
         Department: data.department.trim(),
@@ -1109,7 +1048,12 @@ export const ApiService = {
   // DB_5_Assessment_Master & DB_6_Question_Bank
   // ==========================================
   getAssessmentMaster(): AssessmentMaster[] {
-    return loadStorage<AssessmentMaster[]>(STORAGE_KEYS.ASSESSMENTS, INITIAL_ASSESSMENT_MASTER);
+    // Titles and order come from the shared catalogue, so records cached by an
+    // earlier release cannot show an outdated title. Duration and counts stay configurable.
+    const catalogue = (id: string) => CONSOLIDATED_ASSESSMENTS.find(c => c.assessmentId === id);
+    return loadStorage<AssessmentMaster[]>(STORAGE_KEYS.ASSESSMENTS, INITIAL_ASSESSMENT_MASTER)
+      .map(a => ({ ...a, Assessment_Name: catalogue(a.Assessment_ID)?.name || a.Assessment_Name }))
+      .sort((a, b) => (catalogue(a.Assessment_ID)?.order ?? 99) - (catalogue(b.Assessment_ID)?.order ?? 99));
   },
 
   // ==========================================
@@ -1196,11 +1140,6 @@ export const ApiService = {
       if (!matchAsm) return false;
       return (q.Set_Code || 'SET_A') === targetSet;
     });
-
-    // Fallback safeguard: if filtered is empty, return all questions for this assessment so user is never blocked
-    if (filtered.length === 0) {
-      return all.filter(q => q.Assessment_ID === assessmentId);
-    }
     return filtered;
   },
 
@@ -1260,6 +1199,222 @@ export const ApiService = {
 
   getAssignmentsForCandidate(candidateId: string): AssessmentAssignment[] {
     return this.getAssignments().filter(a => a.Candidate_ID === candidateId);
+  },
+
+  getAssessmentSets(): AssessmentSet[] {
+    const fallback: AssessmentSet[] = [
+      { Set_ID: 'SET_A', Set_Code: 'SET_A', Set_Name: 'Set A', Description: 'Primary assessment package A', Status: 'ACTIVE', Created_At: new Date().toISOString(), Updated_At: new Date().toISOString() },
+      { Set_ID: 'SET_B', Set_Code: 'SET_B', Set_Name: 'Set B', Description: 'Primary assessment package B', Status: 'ACTIVE', Created_At: new Date().toISOString(), Updated_At: new Date().toISOString() },
+      { Set_ID: 'SET_C', Set_Code: 'SET_C', Set_Name: 'Set C', Description: 'Primary assessment package C', Status: 'ACTIVE', Created_At: new Date().toISOString(), Updated_At: new Date().toISOString() }
+    ];
+    return loadStorage<AssessmentSet[]>(STORAGE_KEYS.ASSESSMENT_SETS, fallback);
+  },
+
+  createAssessmentSet(set: Omit<AssessmentSet, 'Set_ID' | 'Created_At' | 'Updated_At'>): AssessmentSet {
+    const sets = this.getAssessmentSets();
+    const normalizedCode = set.Set_Code.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+    if (sets.some(s => s.Set_Code === normalizedCode)) throw new Error('That assessment set code already exists.');
+    const now = new Date().toISOString();
+    const created: AssessmentSet = {
+      ...set,
+      Set_ID: normalizedCode,
+      Set_Code: normalizedCode as QuestionSetCode,
+      Created_At: now,
+      Updated_At: now
+    };
+    sets.push(created);
+    saveStorage(STORAGE_KEYS.ASSESSMENT_SETS, sets);
+    this.syncToGas('createAssessmentSet', { set: created });
+    return created;
+  },
+
+  updateAssessmentSet(setId: string, updates: Partial<AssessmentSet>): AssessmentSet {
+    const sets = this.getAssessmentSets();
+    const index = sets.findIndex(s => s.Set_ID === setId);
+    if (index === -1) throw new Error('Assessment set not found.');
+    sets[index] = { ...sets[index], ...updates, Updated_At: new Date().toISOString() };
+    saveStorage(STORAGE_KEYS.ASSESSMENT_SETS, sets);
+    this.syncToGas('updateAssessmentSet', { set: sets[index] });
+    return sets[index];
+  },
+
+  getBatches(): AssessmentBatch[] {
+    return loadStorage<AssessmentBatch[]>(STORAGE_KEYS.BATCHES, []);
+  },
+
+  createBatch(input: Omit<AssessmentBatch, 'Batch_ID' | 'Created_At' | 'Updated_At'>): AssessmentBatch {
+    const batches = this.getBatches();
+    if (input.Maximum_Capacity < 1) throw new Error('Maximum capacity must be at least 1.');
+    const now = new Date().toISOString();
+    const batch: AssessmentBatch = {
+      ...input,
+      Batch_ID: `B${String(Date.now()).slice(-6)}`,
+      Created_At: now,
+      Updated_At: now
+    };
+    batches.push(batch);
+    saveStorage(STORAGE_KEYS.BATCHES, batches);
+    this.syncToGas('createBatch', { batch });
+    return batch;
+  },
+
+  updateBatch(batchId: string, updates: Partial<AssessmentBatch>): AssessmentBatch {
+    const batches = this.getBatches();
+    const index = batches.findIndex(b => b.Batch_ID === batchId);
+    if (index === -1) throw new Error('Batch not found.');
+    batches[index] = { ...batches[index], ...updates, Updated_At: new Date().toISOString() };
+    saveStorage(STORAGE_KEYS.BATCHES, batches);
+    if (updates.Assessment_Date || updates.Start_Time || updates.End_Time) {
+      const candidateIds = this.getBatchCandidates(batchId).map(row => row.Candidate_ID);
+      const assignments = this.getAssignments();
+      candidateIds.forEach(candidateId => {
+        assignments.forEach((assignment, assignmentIndex) => {
+          if (assignment.Candidate_ID === candidateId) {
+            assignments[assignmentIndex] = {
+              ...assignment,
+              Scheduled_Date: batches[index].Assessment_Date,
+              Scheduled_Start_Time: batches[index].Start_Time,
+              Duration_Minutes: assignment.Duration_Minutes
+            };
+          }
+        });
+      });
+      saveStorage(STORAGE_KEYS.ASSIGNMENTS, assignments);
+    }
+    this.syncToGas('updateBatch', { batch: batches[index] });
+    return batches[index];
+  },
+
+  getBatchCandidates(batchId?: string): BatchCandidate[] {
+    const rows = loadStorage<BatchCandidate[]>(STORAGE_KEYS.BATCH_CANDIDATES, []);
+    return batchId ? rows.filter(row => row.Batch_ID === batchId) : rows;
+  },
+
+  assignCandidatesToBatch(batchId: string, candidateIds: string[]): AssessmentBatch {
+    const batch = this.getBatches().find(b => b.Batch_ID === batchId);
+    if (!batch) throw new Error('Batch not found.');
+    if (batch.Status !== 'ACTIVE') throw new Error('Activate the batch before assigning candidates.');
+
+    const existing = this.getBatchCandidates();
+    const uniqueIds = Array.from(new Set(candidateIds));
+    const alreadyAssigned = existing.filter(row =>
+      row.Batch_ID !== batchId &&
+      uniqueIds.includes(row.Candidate_ID)
+    );
+    if (alreadyAssigned.length > 0) {
+      throw new Error('One or more candidates are already assigned to another batch.');
+    }
+
+    const capacityCount = existing.filter(row => row.Batch_ID === batchId).length;
+    if (capacityCount + uniqueIds.filter(id => !existing.some(row => row.Batch_ID === batchId && row.Candidate_ID === id)).length > batch.Maximum_Capacity) {
+      throw new Error('The selected candidates exceed the batch capacity.');
+    }
+
+    const now = new Date().toISOString();
+    const updated = existing.filter(row => !(row.Batch_ID === batchId && !uniqueIds.includes(row.Candidate_ID)));
+    uniqueIds.forEach(candidateId => {
+      if (!updated.some(row => row.Batch_ID === batchId && row.Candidate_ID === candidateId)) {
+        updated.push({
+          Batch_Candidate_ID: `BC_${batchId}_${candidateId}`,
+          Batch_ID: batchId,
+          Candidate_ID: candidateId,
+          Assigned_Set: batch.Set_Code,
+          Attendance_Status: 'NOT_MARKED',
+          Assigned_At: now
+        });
+      }
+    });
+    saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, updated);
+
+    const assignments = this.getAssignments();
+    this.getAssessmentMaster().forEach(assessment => {
+      uniqueIds.forEach(candidateId => {
+        const existingIndex = assignments.findIndex(a => a.Candidate_ID === candidateId && a.Assessment_ID === assessment.Assessment_ID);
+        const assignment: AssessmentAssignment = {
+          Assignment_ID: existingIndex >= 0 ? assignments[existingIndex].Assignment_ID : `ASN_${batchId}_${candidateId}_${assessment.Assessment_ID}`,
+          Candidate_ID: candidateId,
+          Assessment_ID: assessment.Assessment_ID,
+          Set_Code: batch.Set_Code,
+          Scheduled_Date: batch.Assessment_Date,
+          Scheduled_Start_Time: batch.Start_Time,
+          Duration_Minutes: assessment.Duration_Minutes,
+          Assignment_Status: 'SCHEDULED',
+          Approved_By: 'ADM_001',
+          Attempt_Allowed: 1,
+          Retake_Approved: false
+        };
+        if (existingIndex >= 0) assignments[existingIndex] = assignment;
+        else assignments.push(assignment);
+      });
+    });
+    saveStorage(STORAGE_KEYS.ASSIGNMENTS, assignments);
+    this.syncToGas('assignCandidatesToBatch', { batchId, candidateIds: uniqueIds, setCode: batch.Set_Code });
+    return batch;
+  },
+
+  removeCandidateFromBatch(batchId: string, candidateId: string): void {
+    const rows = this.getBatchCandidates().filter(row => !(row.Batch_ID === batchId && row.Candidate_ID === candidateId));
+    saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, rows);
+  },
+
+  markCandidateAttendance(batchId: string, candidateId: string, status: 'PRESENT' | 'ABSENT'): void {
+    const rows = this.getBatchCandidates();
+    const row = rows.find(r => r.Batch_ID === batchId && r.Candidate_ID === candidateId);
+    if (row) {
+      row.Attendance_Status = status;
+      saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, rows);
+      this.syncToGas('markCandidateAttendance', { batchId, candidateId, status });
+    }
+  },
+
+  getCandidateBatch(candidateId: string): AssessmentBatch | undefined {
+    const row = this.getBatchCandidates().find(r => r.Candidate_ID === candidateId);
+    return row ? this.getBatches().find(b => b.Batch_ID === row.Batch_ID) : undefined;
+  },
+
+  getCandidateAssignedSet(candidateId: string): QuestionSetCode | undefined {
+    const batch = this.getCandidateBatch(candidateId);
+    if (batch) return batch.Set_Code;
+    const assignment = this.getAssignmentsForCandidate(candidateId).find(a => a.Set_Code);
+    return assignment?.Set_Code;
+  },
+
+  /** The only data the candidate dashboard receives. To be served by the backend from P5. */
+  getCandidateDashboard(candidateId: string): CandidateDashboard {
+    const batch = this.getCandidateBatch(candidateId);
+    const attempts = this.getAttempts().filter(a => a.Candidate_ID === candidateId);
+    const now = Date.now();
+    const opensAt = batch ? new Date(`${batch.Assessment_Date}T${batch.Start_Time}`).getTime() : NaN;
+    const closesAt = batch ? new Date(`${batch.Assessment_Date}T${batch.End_Time}`).getTime() : NaN;
+
+    const assessments = this.getAssessmentMaster().map((assessment, index) => {
+      const info = CONSOLIDATED_ASSESSMENTS.find(c => c.assessmentId === assessment.Assessment_ID);
+      const attempt = [...attempts].reverse().find(a => a.Assessment_ID === assessment.Assessment_ID);
+
+      let status: CandidateAssessmentStatus = 'LOCKED';
+      if (attempt?.Attempt_Status === 'COMPLETED' || attempt?.Attempt_Status === 'TIME_EXPIRED') status = 'COMPLETED';
+      else if (attempt?.Attempt_Status === 'IN_PROGRESS') status = 'IN_PROGRESS';
+      else if (batch?.Status === 'ACTIVE' && this.isAssessmentLive(assessment.Assessment_ID)) {
+        if (now < opensAt) status = 'NOT_STARTED';
+        else if (now < closesAt) status = 'AVAILABLE';
+      }
+
+      return {
+        id: assessment.Assessment_ID,
+        order: info?.order ?? index + 1,
+        title: info?.shortName || assessment.Assessment_Name,
+        description: info?.description || '',
+        durationMinutes: assessment.Duration_Minutes,
+        status
+      };
+    });
+
+    return {
+      batch: batch && { name: batch.Batch_Name, date: batch.Assessment_Date, startTime: batch.Start_Time, endTime: batch.End_Time },
+      setCode: batch?.Set_Code,
+      completedCount: assessments.filter(a => a.status === 'COMPLETED').length,
+      assessments
+    };
   },
 
   autoAssignAssessments(candidateId: string): void {
@@ -1523,6 +1678,13 @@ export const ApiService = {
     durationMinutes: number = 30,
     setCode?: QuestionSetCode
   ): AssessmentAttempt {
+    const assignedSet = this.getCandidateAssignedSet(candidateId);
+    if (assignedSet && setCode && setCode !== assignedSet) {
+      throw new Error('Unauthorized question paper set. Your assigned set does not match this assessment URL.');
+    }
+    if (assignedSet && !setCode) {
+      setCode = assignedSet;
+    }
     // 1. Verify administrator has enabled/started this assessment
     if (!this.isAssessmentLive(assessmentId)) {
       throw new Error('This assessment has not been started by the administrator yet. Access is unlocked once enabled by admin.');

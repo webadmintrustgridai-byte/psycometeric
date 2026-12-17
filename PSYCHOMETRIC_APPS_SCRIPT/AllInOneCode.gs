@@ -129,7 +129,7 @@ var SCHEMAS = {
 // ==========================================
 // HTTP REQUEST ROUTING & CORS
 // ==========================================
-function doGet(e) {
+function appDoGet_(e) {
   var params = (e && e.parameter) ? e.parameter : {};
   if (params.action === 'dashboard' || params.view === 'dashboard') {
     return renderAdminDashboardWebPage();
@@ -137,7 +137,7 @@ function doGet(e) {
   return handleRequest(e, 'GET');
 }
 
-function doPost(e) {
+function appDoPost_(e) {
   return handleRequest(e, 'POST');
 }
 
@@ -489,7 +489,7 @@ function seedDefaultAdminAndAssessments(ss) {
   if (!adminExists) {
     adminSheet.appendRow([
       'ADM_001', 'Poojasri (System Master Admin)', 'poojasri@trustgrid.ai', 'SUPER_ADMIN',
-      'sha256_pooj@2004*', 'ACTIVE', new Date().toISOString(), ''
+      '', 'ACTIVE', new Date().toISOString(), ''
     ]);
   }
 
@@ -3606,3 +3606,164 @@ function renderAdminDashboardWebPage() {
     .setTitle('TRUSTGRID.AI — Live Assessment Dashboard')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
+
+var CENTRAL_CONFIG = {
+  spreadsheet: function () { return SpreadsheetApp.getActiveSpreadsheet(); },
+  sheets: [
+    { name: DB_TABS.CANDIDATES, emailHeader: 'Primary_Email', minColumns: SCHEMAS.DB_1_Candidates.length },
+    { name: DB_TABS.USER_TEST_RESULTS, emailHeader: 'User_Email', minColumns: SCHEMAS.DB_16_User_Test_Results.length }
+  ],
+  // The dashboard page stays available at ?action=dashboard&key=<Script Property CENTRAL_DASHBOARD_KEY>.
+  isOpen: function (request, method, properties) {
+    var key = properties.getProperty('CENTRAL_DASHBOARD_KEY') || '';
+    var isDashboard = request.action === 'dashboard' || request.view === 'dashboard';
+    return method === 'GET' && isDashboard && key.length >= 16 && request.key === key;
+  },
+  emailOf: function (request) {
+    return request.candidate && request.candidate.Primary_Email;
+  }
+};
+
+// ===== TRUSTGRID CENTRAL SYNC: BEGIN (generated from shared/central-auth/apps-script-central.gs) =====
+// Accepts signed calls from the application's server and links rows to the central Candidate ID.
+//
+// Script Property CENTRAL_SYNC_SECRET (the same value as APPS_SCRIPT_SYNC_SECRET in Vercel):
+//   not set -> this script answers exactly as it did before
+//   set     -> every unsigned request is refused, except what CENTRAL_CONFIG.isOpen allows
+
+var CENTRAL_ID_HEADER = 'Central Candidate ID';
+var CENTRAL_MAX_AGE_MS = 10 * 60 * 1000;
+var centralTrusted_ = false; // True only while a signed request is being handled.
+
+function doGet(e) {
+  return centralHandle_(e, 'GET');
+}
+
+function doPost(e) {
+  return centralHandle_(e, 'POST');
+}
+
+function centralHandle_(e, method) {
+  var request = centralReadRequest_(e, method);
+  var properties = PropertiesService.getScriptProperties();
+  var secret = properties.getProperty('CENTRAL_SYNC_SECRET') || '';
+  centralTrusted_ = secret !== '' && centralIsSigned_(secret, request);
+
+  if (secret && !centralTrusted_ && !CENTRAL_CONFIG.isOpen(request, method, properties, e)) {
+    return centralJson_({ success: false, status: 'error', error: 'UNAUTHORIZED', message: 'Unauthorized.' });
+  }
+  if (!centralTrusted_) return method === 'POST' ? appDoPost_(e) : appDoGet_(e);
+
+  if (request.action === 'mapCandidates') {
+    return centralJson_({ success: true, status: 'success', updated: centralMapCandidates_(request.candidates || {}) });
+  }
+  if (method === 'GET') return appDoGet_(e);
+
+  // A repeated request gets the first answer again instead of writing twice.
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'central_' + request.centralRequestId;
+  var previous = cache.get(cacheKey);
+  if (previous) return ContentService.createTextOutput(previous).setMimeType(ContentService.MimeType.JSON);
+
+  var output = appDoPost_(e);
+  var text = output.getContent();
+  var result = {};
+  try {
+    result = JSON.parse(text);
+  } catch (ignore) {}
+  if (result.success === true || result.status === 'success') {
+    try {
+      if (text.length < 90000) cache.put(cacheKey, text, 21600);
+      var email = String(CENTRAL_CONFIG.emailOf(request) || '').trim().toLowerCase();
+      if (email && request.centralCandidateId) {
+        var ids = {};
+        ids[email] = request.centralCandidateId;
+        centralMapCandidates_(ids);
+      }
+    } catch (linkError) {
+      // The record itself is saved. The next mapCandidates run fills in a missing ID.
+      Logger.log('Central Candidate ID was not written: ' + linkError);
+    }
+  }
+  return output;
+}
+
+function centralReadRequest_(e, method) {
+  var request = {};
+  var parameters = (e && e.parameter) || {};
+  Object.keys(parameters).forEach(function (key) { request[key] = parameters[key]; });
+  if (method === 'POST' && e && e.postData && e.postData.contents) {
+    try {
+      var body = JSON.parse(e.postData.contents);
+      Object.keys(body).forEach(function (key) { request[key] = body[key]; });
+    } catch (ignore) {}
+  }
+  return request;
+}
+
+function centralIsSigned_(secret, request) {
+  var time = Number(request.centralTs);
+  var id = String(request.centralRequestId || '');
+  var given = String(request.centralSignature || '');
+  if (!time || !id || Math.abs(Date.now() - time) > CENTRAL_MAX_AGE_MS) return false;
+  var expected = Utilities.computeHmacSha256Signature(
+    request.centralTs + '.' + id + '.' + String(request.action || ''),
+    secret,
+    Utilities.Charset.UTF_8
+  ).map(function (byte) { return ('0' + (byte & 255).toString(16)).slice(-2); }).join('');
+  var difference = expected.length ^ given.length;
+  for (var i = 0; i < expected.length; i++) {
+    difference |= expected.charCodeAt(i) ^ (given.charCodeAt(i) || 0);
+  }
+  return difference === 0;
+}
+
+/** Writes central IDs next to existing rows, matched by email. The column is added last. */
+function centralMapCandidates_(ids) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var updated = 0;
+    CENTRAL_CONFIG.sheets.forEach(function (target) {
+      var sheet = CENTRAL_CONFIG.spreadsheet().getSheetByName(target.name);
+      if (!sheet || sheet.getLastRow() < 2) return;
+      var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+      // Wait until the app has added all of its own columns, so this one stays last.
+      if (target.minColumns && headers.length < target.minColumns) return;
+      var emailColumn = headers.indexOf(target.emailHeader) + 1;
+      if (!emailColumn) return;
+      var idColumn = headers.indexOf(CENTRAL_ID_HEADER) + 1;
+      if (!idColumn) {
+        idColumn = headers.length + 1;
+        if (idColumn > sheet.getMaxColumns()) sheet.insertColumnAfter(sheet.getMaxColumns());
+        sheet.getRange(1, idColumn).setValue(CENTRAL_ID_HEADER);
+      }
+      var count = sheet.getLastRow() - 1;
+      var emails = sheet.getRange(2, emailColumn, count, 1).getValues();
+      var current = sheet.getRange(2, idColumn, count, 1).getValues();
+      for (var i = 0; i < count; i++) {
+        var email = String(emails[i][0] || '');
+        if (target.isJson) {
+          try {
+            email = String(JSON.parse(email.replace(/^'/, '')).email || '');
+          } catch (ignore) {
+            continue;
+          }
+        }
+        var id = ids[email.trim().toLowerCase()];
+        if (id && String(current[i][0]) !== id) {
+          sheet.getRange(i + 2, idColumn).setValue(id);
+          updated++;
+        }
+      }
+    });
+    return updated;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function centralJson_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+// ===== TRUSTGRID CENTRAL SYNC: END =====

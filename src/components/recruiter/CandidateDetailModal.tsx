@@ -9,16 +9,15 @@ import {
   AssessmentAssignment,
   AcademicProfileRecord,
   EntranceExamRecord,
-  CandidateFullAcademicProfile
+  CandidateFullAcademicProfile,
+  CONSOLIDATED_ASSESSMENTS
 } from '../../types';
 import { ApiService } from '../../services/apiService';
-import { ReportGenerator } from '../../services/reportGenerator';
 import { RadarChart } from '../common/RadarChart';
 import {
   X,
   User,
   BrainCircuit,
-  Download,
   ExternalLink,
   CheckCircle2,
   Sliders,
@@ -55,7 +54,14 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
 
   // Data fetching
   const scores = ApiService.getScores(candidate.Candidate_ID);
-  const reports = ApiService.getReports(candidate.Candidate_ID);
+  const completedAttempts = ApiService.getAttempts().filter(a =>
+    a.Candidate_ID === candidate.Candidate_ID &&
+    (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
+  );
+  const resultFor = (assessmentId: string): string => {
+    const attempt = [...completedAttempts].reverse().find(a => a.Assessment_ID === assessmentId);
+    return attempt ? `${attempt.Score}/${attempt.Total_Marks}` : 'Not completed';
+  };
   const academicRecords = ApiService.getAcademicProfiles(candidate.Candidate_ID);
   const existingEntranceExams = ApiService.getEntranceExams(candidate.Candidate_ID);
   const videoProfiles = ApiService.getVideoProfiles(candidate.Candidate_ID);
@@ -147,20 +153,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
     value: p.Sten_Score,
     maxValue: 10
   }));
-
-  const handleDownloadPdf = () => {
-    const report = reports[0] || {
-      Report_ID: 'RPT_TEMP',
-      Candidate_ID: candidate.Candidate_ID,
-      Report_Type: 'PSYCHOMETRIC',
-      Composite_Score: 92,
-      Aptitude_Score: 100,
-      Strengths: ['High analytical reasoning', 'Meticulous conscientiousness'],
-      Development_Areas: ['Asynchronous documentation'],
-      Created_At: new Date().toISOString()
-    };
-    ReportGenerator.generatePsychometricPdf(candidate, scores, report);
-  };
 
   // Admin Master Save
   const handleSaveAdminMaster = (e: React.FormEvent) => {
@@ -331,14 +323,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={handleDownloadPdf}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all shadow-sm"
-              title="Download PDF Psychometric Dossier"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download Report</span>
-            </button>
-            <button
               onClick={onClose}
               className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-all"
             >
@@ -382,7 +366,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
             }`}
           >
             <Sliders className="w-4 h-4 text-purple-600" />
-            <span className="font-extrabold">Admin Master Controls & Time Overrides</span>
+            <span className="font-extrabold">Edit details & time limits</span>
           </button>
         </div>
 
@@ -411,29 +395,12 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                 </div>
 
                 <div className="space-y-3">
-                  <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-100 flex items-center justify-between">
-                    <div>
-                      <span className="text-xs text-blue-800 font-bold block uppercase">Overall Composite Benchmark</span>
-                      <p className="text-xs text-slate-500 mt-0.5">Weighted Assessment Performance</p>
+                  {CONSOLIDATED_ASSESSMENTS.map(a => (
+                    <div key={a.assessmentId} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                      <span className="text-sm text-slate-800 font-bold">{a.name}</span>
+                      <span className="text-lg font-extrabold text-slate-900 whitespace-nowrap">{resultFor(a.assessmentId)}</span>
                     </div>
-                    <span className="text-2xl font-extrabold text-blue-900">92%</span>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100 flex items-center justify-between">
-                    <div>
-                      <span className="text-xs text-emerald-800 font-bold block uppercase">Quantitative Aptitude (Assessment 1)</span>
-                      <p className="text-xs text-slate-500 mt-0.5">CAT / Arithmetic / Algebra / DI</p>
-                    </div>
-                    <span className="text-2xl font-extrabold text-emerald-700">100%</span>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-100 flex items-center justify-between">
-                    <div>
-                      <span className="text-xs text-purple-800 font-bold block uppercase">Reading Comprehension (Assessment 2)</span>
-                      <p className="text-xs text-slate-500 mt-0.5">1500–3000 Words CAT / GMAT Passages</p>
-                    </div>
-                    <span className="text-2xl font-extrabold text-purple-900">90%</span>
-                  </div>
+                  ))}
                 </div>
               </div>
 
@@ -688,61 +655,20 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                   <div className="flex items-center gap-2">
                     <Clock className="w-5 h-5 text-purple-700" />
                     <h4 className="text-xs font-black text-purple-950 uppercase tracking-wider">
-                      Assessment Duration & Attempt Count Overrides
+                      Assessment duration and attempts
                     </h4>
                   </div>
                   <span className="text-[10px] font-bold text-purple-800 bg-purple-200/60 px-2 py-0.5 rounded-full">
-                    Direct Omnipotent Admin Control
+                    Administrators only
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                   
-                  {/* Assessment 1: Aptitude */}
+                  {/* Assessment 1: Communication, English & Comprehension */}
                   <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">1. Aptitude Reasoning</span>
-                      <span className="text-[10px] font-mono text-slate-400">ASM_APTITUDE</span>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Duration (Minutes)</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="300"
-                        value={asmDurations.ASM_APTITUDE || 30}
-                        onChange={e => setAsmDurations({ ...asmDurations, ASM_APTITUDE: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Attempts Allowed</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={asmAttemptsAllowed.ASM_APTITUDE || 1}
-                        onChange={e => setAsmAttemptsAllowed({ ...asmAttemptsAllowed, ASM_APTITUDE: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleUnlockAssessment('ASM_APTITUDE')}
-                      className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Unlock / Reset Retake</span>
-                    </button>
-                  </div>
-
-                  {/* Assessment 2: Comprehension */}
-                  <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">2. English Comprehension</span>
+                      <span className="font-extrabold text-slate-900">1. Communication, English & Comprehension</span>
                       <span className="text-[10px] font-mono text-slate-400">ASM_COMPREHENSION</span>
                     </div>
 
@@ -776,14 +702,55 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                       className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Unlock / Reset Retake</span>
+                      <span>Authorize retake</span>
                     </button>
                   </div>
 
-                  {/* Assessment 3: Situational / EI */}
+                  {/* Assessment 2: Aptitude & Reasoning */}
                   <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">3. EI & Situational (SJT)</span>
+                      <span className="font-extrabold text-slate-900">2. Aptitude & Reasoning</span>
+                      <span className="text-[10px] font-mono text-slate-400">ASM_APTITUDE</span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Duration (Minutes)</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="300"
+                        value={asmDurations.ASM_APTITUDE || 30}
+                        onChange={e => setAsmDurations({ ...asmDurations, ASM_APTITUDE: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Attempts Allowed</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={asmAttemptsAllowed.ASM_APTITUDE || 1}
+                        onChange={e => setAsmAttemptsAllowed({ ...asmAttemptsAllowed, ASM_APTITUDE: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleUnlockAssessment('ASM_APTITUDE')}
+                      className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Authorize retake</span>
+                    </button>
+                  </div>
+
+                  {/* Assessment 3: Basic Psychometric */}
+                  <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-900">3. Basic Psychometric Assessment</span>
                       <span className="text-[10px] font-mono text-slate-400">ASM_EI_SITUATIONAL</span>
                     </div>
 
@@ -817,7 +784,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                       className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Unlock / Reset Retake</span>
+                      <span>Authorize retake</span>
                     </button>
                   </div>
 
@@ -827,7 +794,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
               {/* SECTION B: EDIT CANDIDATE PERSONAL & COLLEGE DATA */}
               <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
                 <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Edit Candidate Identity & Institutional Details
+                  Edit candidate details
                 </h4>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -1099,7 +1066,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                   className="px-6 py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 transition-all"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Save All Master Changes & Duration Overrides</span>
+                  <span>Save changes</span>
                 </button>
               </div>
 

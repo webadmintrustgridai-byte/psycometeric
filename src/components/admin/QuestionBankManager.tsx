@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { QuestionBankItem, DifficultyLevel, AssessmentType } from '../../types';
+import { QuestionBankItem, DifficultyLevel, AssessmentType, CONSOLIDATED_ASSESSMENTS, formatSetLabel } from '../../types';
 import { ApiService } from '../../services/apiService';
 import {
   Sliders,
@@ -233,7 +233,7 @@ export const QuestionBankManager: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <Sliders className="w-5 h-5 text-blue-900" />
-            <h1 className="text-xl font-bold text-slate-900">Institutional Question Bank Manager</h1>
+            <h1 className="text-xl font-bold text-slate-900">Question Bank</h1>
           </div>
           <p className="text-xs text-slate-500 mt-1">
             Author, organize, export, and bulk-import standardized questions across the 3 assessments (Total in DB: {questions.length})
@@ -275,7 +275,7 @@ export const QuestionBankManager: React.FC = () => {
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between text-xs text-emerald-800 font-semibold">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Successfully imported {importStatus.imported} questions into master question bank!</span>
+            <span>Successfully imported {importStatus.imported} questions into the question bank.</span>
           </div>
           <button onClick={() => setImportStatus(null)} className="text-emerald-900 hover:underline">Dismiss</button>
         </div>
@@ -299,10 +299,8 @@ export const QuestionBankManager: React.FC = () => {
           onChange={e => setSelectedAssessment(e.target.value)}
           className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
         >
-          <option value="ALL">All Assessments (270 Qs)</option>
-          <option value="ASM_APTITUDE">Assessment 1: Aptitude (90 Qs)</option>
-          <option value="ASM_COMPREHENSION">Assessment 2: Comprehension (90 Qs)</option>
-          <option value="ASM_EI_SITUATIONAL">Assessment 3: EI & Situational (90 Qs)</option>
+          <option value="ALL">All assessments</option>
+          {CONSOLIDATED_ASSESSMENTS.map(a => <option key={a.assessmentId} value={a.assessmentId}>{a.name}</option>)}
         </select>
 
         <select
@@ -310,10 +308,8 @@ export const QuestionBankManager: React.FC = () => {
           onChange={e => setSelectedSet(e.target.value)}
           className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-black text-slate-800 bg-white"
         >
-          <option value="ALL">All Sets (SET A, B, C)</option>
-          <option value="SET_A">SET A (90 Qs)</option>
-          <option value="SET_B">SET B (90 Qs)</option>
-          <option value="SET_C">SET C (90 Qs)</option>
+          <option value="ALL">All sets</option>
+          {ApiService.getAssessmentSets().map(s => <option key={s.Set_ID} value={s.Set_Code}>{formatSetLabel(s.Set_Code)}</option>)}
         </select>
 
         <select
@@ -321,7 +317,7 @@ export const QuestionBankManager: React.FC = () => {
           onChange={e => setSelectedDifficulty(e.target.value)}
           className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
         >
-          <option value="ALL">All Difficulties</option>
+          <option value="ALL">All difficulties</option>
           <option value="EASY">Easy</option>
           <option value="MEDIUM">Medium</option>
           <option value="DIFFICULT">Difficult</option>
@@ -331,8 +327,8 @@ export const QuestionBankManager: React.FC = () => {
       {/* Questions List */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500 font-bold">
-          <span>Showing {filteredQuestions.length} Questions (GATE & CAT Standard)</span>
-          <span>1 Mark per Question • Server-Authoritative Answer Key</span>
+          <span>Showing {filteredQuestions.length} questions</span>
+          <span>1 mark per question</span>
         </div>
 
         <div className="divide-y divide-slate-100">
@@ -415,7 +411,7 @@ export const QuestionBankManager: React.FC = () => {
               {/* Explanation (Admin-Only) */}
               {q.Explanation && (
                 <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                  <span className="font-bold text-slate-700">Admin Key Explanation: </span>
+                  <span className="font-bold text-slate-700">Explanation: </span>
                   <span>{q.Explanation}</span>
                 </div>
               )}
@@ -441,9 +437,7 @@ export const QuestionBankManager: React.FC = () => {
                     onChange={e => setFormAssessmentId(e.target.value)}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-semibold"
                   >
-                    <option value="ASM_APTITUDE">Assessment 1: Aptitude</option>
-                    <option value="ASM_COMPREHENSION">Assessment 2: Comprehension</option>
-                    <option value="ASM_EI_SITUATIONAL">Assessment 3: EI & Situational</option>
+                    {CONSOLIDATED_ASSESSMENTS.map(a => <option key={a.assessmentId} value={a.assessmentId}>{a.name}</option>)}
                   </select>
                 </div>
 
@@ -468,7 +462,7 @@ export const QuestionBankManager: React.FC = () => {
                     rows={3}
                     value={formPassageText}
                     onChange={e => setFormPassageText(e.target.value)}
-                    placeholder="Paste associated reading passage if applicable..."
+                    placeholder="Enter the reading passage for this question"
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-normal"
                   />
                 </div>
@@ -481,20 +475,20 @@ export const QuestionBankManager: React.FC = () => {
                     rows={3}
                     value={formSituationText}
                     onChange={e => setFormSituationText(e.target.value)}
-                    placeholder="Paste associated workplace crisis or situational narrative..."
+                    placeholder="Enter the workplace scenario for this question"
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-normal"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Question Prompt *</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Question text *</label>
                 <textarea
                   rows={2}
                   required
                   value={formQuestionText}
                   onChange={e => setFormQuestionText(e.target.value)}
-                  placeholder="Enter the complete question prompt..."
+                  placeholder="Enter the complete question text"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-semibold"
                 />
               </div>
@@ -545,7 +539,7 @@ export const QuestionBankManager: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Correct Answer (Server Key)</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Correct answer</label>
                   <select
                     value={formCorrectAnswer}
                     onChange={e => setFormCorrectAnswer(e.target.value as any)}

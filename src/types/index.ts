@@ -208,7 +208,40 @@ export interface AssessmentMaster {
 // DB_6_Question_Bank: 30 QUESTIONS PER SET (SETS A, B, C)
 // ==========================================
 export type DifficultyLevel = 'EASY' | 'MEDIUM' | 'DIFFICULT';
-export type QuestionSetCode = 'SET_A' | 'SET_B' | 'SET_C';
+export type QuestionSetCode = 'SET_A' | 'SET_B' | 'SET_C' | `SET_${string}`;
+
+export interface AssessmentSet {
+  Set_ID: string;
+  Set_Code: QuestionSetCode;
+  Set_Name: string;
+  Description?: string;
+  Status: 'ACTIVE' | 'INACTIVE';
+  Created_At: string;
+  Updated_At: string;
+}
+
+export interface AssessmentBatch {
+  Batch_ID: string;
+  Batch_Name: string;
+  Laboratory_Name: string;
+  Maximum_Capacity: number;
+  Set_Code: QuestionSetCode;
+  Assessment_Date: string;
+  Start_Time: string;
+  End_Time: string;
+  Status: 'ACTIVE' | 'INACTIVE';
+  Created_At: string;
+  Updated_At: string;
+}
+
+export interface BatchCandidate {
+  Batch_Candidate_ID: string;
+  Batch_ID: string;
+  Candidate_ID: string;
+  Assigned_Set: QuestionSetCode;
+  Attendance_Status: 'NOT_MARKED' | 'PRESENT' | 'ABSENT';
+  Assigned_At: string;
+}
 
 export interface QuestionBankItem {
   Question_ID: string;
@@ -513,6 +546,8 @@ export type AssessmentCategory =
   | 'THEMATIC_APPERCEPTION';
 
 export interface TestModuleInfo {
+  assessmentId: string;
+  order: number;
   category: AssessmentType;
   name: string;
   shortName: string;
@@ -523,38 +558,69 @@ export interface TestModuleInfo {
   badgeColor: string;
 }
 
+/**
+ * Titles, descriptions and display order of the three assessments.
+ * Assessment IDs are kept from earlier releases so historical attempts stay valid.
+ */
 export const CONSOLIDATED_ASSESSMENTS: TestModuleInfo[] = [
   {
-    category: 'APTITUDE',
-    name: 'Assessment 1: Aptitude Assessment',
-    shortName: 'Aptitude Assessment',
-    description: '30 CAT-style questions across Quantitative, Logical, Verbal, Abstract, Problem-Solving, Critical Thinking, DI & Analytical Reasoning.',
+    assessmentId: 'ASM_COMPREHENSION',
+    order: 1,
+    category: 'COMPREHENSION',
+    name: 'Assessment 1 – Communication, English & Comprehension',
+    shortName: 'Communication, English & Comprehension',
+    description: 'Grammar, vocabulary, verbal ability, sentence formation, reading comprehension and communication.',
     totalQuestions: 30,
     totalMarks: 30,
     durationMinutes: 30,
     badgeColor: 'bg-blue-50 text-blue-800 border-blue-200'
   },
   {
-    category: 'COMPREHENSION',
-    name: 'Assessment 2: Test of Comprehension',
-    shortName: 'Test of Comprehension',
-    description: '3 extensive reading passages with 10 questions each (30 questions) evaluating vocabulary, main ideas, inference & analytical analysis.',
+    assessmentId: 'ASM_APTITUDE',
+    order: 2,
+    category: 'APTITUDE',
+    name: 'Assessment 2 – Aptitude & Reasoning',
+    shortName: 'Aptitude & Reasoning',
+    description: 'Numerical aptitude, logical reasoning, abstract reasoning, critical thinking and problem-solving.',
     totalQuestions: 30,
     totalMarks: 30,
     durationMinutes: 30,
     badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
   },
   {
+    assessmentId: 'ASM_EI_SITUATIONAL',
+    order: 3,
     category: 'EI_SITUATIONAL',
-    name: 'Assessment 3: Emotional Intelligence & Situational Reaction',
-    shortName: 'Emotional Intelligence & SJT',
-    description: '6 realistic professional situations with 5 questions each (30 questions) evaluating empathy, conflict management, teamwork & decision-making.',
+    name: 'Assessment 3 – Basic Psychometric Assessment',
+    shortName: 'Basic Psychometric Assessment',
+    description: 'Personality, behaviour, adaptability, decision-making, situational judgement and workplace behaviour.',
     totalQuestions: 30,
     totalMarks: 30,
     durationMinutes: 30,
     badgeColor: 'bg-purple-50 text-purple-800 border-purple-200'
   }
 ];
+
+/** 'SET_A' becomes 'Set A'. Works for any set code, including sets added later. */
+export const formatSetLabel = (setCode?: string): string =>
+  setCode ? `Set ${setCode.replace(/^SET_/i, '').replace(/_/g, ' ')}` : '';
+
+export type CandidateAssessmentStatus = 'NOT_STARTED' | 'AVAILABLE' | 'IN_PROGRESS' | 'COMPLETED' | 'LOCKED';
+
+/** Everything the candidate dashboard may show. Scores and other sets are left out on purpose. */
+export interface CandidateDashboard {
+  batch?: { name: string; date: string; startTime: string; endTime: string };
+  setCode?: QuestionSetCode;
+  completedCount: number;
+  assessments: {
+    id: string;
+    order: number;
+    title: string;
+    description: string;
+    durationMinutes: number;
+    status: CandidateAssessmentStatus;
+  }[];
+}
 
 // Compatibility for existing imports
 export const TEST_MODULES_LIST = CONSOLIDATED_ASSESSMENTS;

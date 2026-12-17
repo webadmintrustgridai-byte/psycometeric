@@ -1,0 +1,179 @@
+import { CentralAuthError, createCentralAuth } from './_central/core.js';
+
+/** The existing assessment record of a candidate, matched by email, or a new one. */
+async function openAssessmentRecord(candidate, helpers) {
+  // A local copy without a connected Google Sheet has no list to look in and adds nobody to it.
+  const isLocalOnly = !process.env.APPS_SCRIPT_URL && process.env.NODE_ENV !== 'production';
+  let rows = isLocalOnly ? [] : null;
+  if (!isLocalOnly) {
+    try {
+      const reply = await (await helpers.readFromAppsScript({ action: 'getCandidates' })).json();
+      if (reply.success && Array.isArray(reply.data)) rows = reply.data;
+    } catch (error) {
+      console.warn('[central] Candidate list could not be read.', error);
+    }
+  }
+
+  const isEmail = row => String(row.Primary_Email || '').trim().toLowerCase() === candidate.email;
+  let record =
+    rows?.find(row => row.Candidate_ID === candidate.appRecordId) ?? rows?.find(isEmail);
+  if (!record) {
+    if (!rows && !candidate.appRecordId) {
+      throw new Error('The candidate may already have a record, so none was created.');
+    }
+    record = {
+      Candidate_ID:
+        candidate.appRecordId ||
+        `CAN_${candidate.candidateId.replace(/-/g, '').slice(0, 12).toUpperCase()}`,
+      Full_Name: candidate.fullName,
+      Primary_Email: candidate.email,
+      Mobile_Number: candidate.mobileNumber,
+      ...(candidate.dateOfBirth && { Date_of_Birth: candidate.dateOfBirth })
+    };
+    if (rows && !isLocalOnly) {
+      await helpers.syncRecord({
+        recordType: 'registerCandidate',
+        recordKey: record.Candidate_ID,
+        candidateId: candidate.candidateId,
+        actorAuthUserId: candidate.authUserId,
+        payload: { action: 'registerCandidate', candidate: record, sendAlert: false }
+      });
+    }
+  }
+  if (record.Candidate_ID !== candidate.appRecordId) {
+    if (!(await helpers.saveAppRecordId(candidate.candidateId, record.Candidate_ID))) {
+      throw new Error('The assessment ID could not be linked to the candidate.');
+    }
+    candidate.appRecordId = record.Candidate_ID;
+  }
+  return { candidate: record };
+}
+
+/** Lets a candidate write only under their own assessment ID, whatever the browser sent. */
+function asCandidate(payload, { candidate, admin }) {
+  if (admin) return {};
+  const ownId = candidate.appRecordId;
+  if (!ownId) throw new CentralAuthError('Please sign in again.', 401);
+  const ids = [
+    payload,
+    payload.candidate,
+    payload.attempt,
+    payload.response,
+    payload.video,
+    payload.activities,
+    ...(Array.isArray(payload.exams) ? payload.exams : [])
+  ].flatMap(item => [item?.Candidate_ID, item?.candidateId]);
+  if (ids.some(id => id !== undefined && id !== ownId)) {
+    throw new CentralAuthError('You can change only your own records.', 403);
+  }
+  // Alerts go to the administrator address from the settings, never to one from the browser.
+  const { alertEmail, recipientEmail, ...rest } = payload;
+  const adminEmail = process.env.VITE_ADMIN_ALERT_EMAIL;
+  return { payload: { ...rest, candidateId: ownId, ...(adminEmail && { alertEmail: adminEmail }) } };
+}
+
+const candidateAction = (key, extra = {}) => ({
+  access: 'candidate',
+  key,
+  prepare: asCandidate,
+  ...extra
+});
+const adminAction = key => ({ access: 'admin', key });
+const attemptOf = attemptId => ({ recordType: 'startAssessment', recordKey: attemptId });
+
+const central = createCentralAuth({
+  applicationId: 'online_testing',
+  cookiePrefix: 'tgtest',
+  sessionCacheMs: 15_000,
+  onCandidateSignIn: openAssessmentRecord,
+  actions: {
+    getCandidates: {
+      access: 'candidate',
+      read: true,
+      filter: (reply, { candidate }) => ({
+        ...reply,
+        data: (reply.data || []).filter(row => row.Candidate_ID === candidate.appRecordId)
+      })
+    },
+    getEmailAlerts: { access: 'admin', read: true },
+    testEmailAlert: { access: 'admin', read: true },
+    sendAllTestEmails: { access: 'admin', read: true },
+
+    logAuditEvent: {
+      access: 'candidate',
+      key: p => p.Log_ID,
+      prepare: (payload, { candidate, admin }) =>
+        admin
+          ? {}
+          : { payload: { ...payload, User_ID: candidate.appRecordId, User_Role: 'CANDIDATE' } }
+    },
+    updateCandidateProfile: candidateAction(p => p.candidate?.Candidate_ID, {
+      prepare: (payload, context) => {
+        const checked = asCandidate(payload, context);
+        if (context.admin) return checked;
+        // Approval and the sign-in email are decided by the administrator.
+        const { Registration_Status, Verification_Status, Approval_Date, Approved_By, ...own } =
+          checked.payload.candidate || {};
+        return {
+          payload: {
+            ...checked.payload,
+            candidate: {
+              ...own,
+              Candidate_ID: context.candidate.appRecordId,
+              Primary_Email: context.candidate.email
+            }
+          }
+        };
+      }
+    }),
+    saveAcademicProfile: candidateAction(p => p.candidateId),
+    saveCandidateActivities: candidateAction(p => p.candidateId),
+    saveEntranceExamDetails: candidateAction(p => p.candidateId),
+    startAssessment: candidateAction(p => p.attempt?.Attempt_ID),
+    saveAssessmentResponse: candidateAction(
+      p => `${p.response?.Attempt_ID}:${p.response?.Question_ID}`,
+      { belongsTo: p => attemptOf(p.response?.Attempt_ID) }
+    ),
+    submitAssessment: candidateAction(p => p.attemptId, {
+      belongsTo: p => attemptOf(p.attemptId)
+    }),
+    submitVideoProfile: candidateAction(p => p.video?.Video_ID),
+    saveConsent: candidateAction(),
+
+    registerCandidate: {
+      access: 'admin',
+      key: p => p.candidate?.Candidate_ID,
+      // A candidate the administrator adds gets the account that opens all the portals.
+      prepare: async ({ candidate }, { helpers }) => {
+        const { candidateId } = await helpers.openAccount({
+          email: candidate?.Primary_Email,
+          fullName: candidate?.Full_Name,
+          mobileNumber: candidate?.Mobile_Number,
+          dateOfBirth: candidate?.Date_of_Birth
+        });
+        return { candidateId };
+      }
+    },
+    adminUpdateCandidateMaster: adminAction(),
+    adminOverrideAssessment: adminAction(),
+    authorizeRetake: adminAction(),
+    clearCandidateRecords: adminAction(),
+    scheduleAssessment: adminAction(),
+    reviewVideoProfile: adminAction(),
+    updateAssessmentLiveState: adminAction(p => p.assessmentId),
+    updateAllAssessmentsLive: adminAction(() => 'all'),
+    createQuestion: adminAction(p => p.question?.Question_ID),
+    updateQuestion: adminAction(p => p.question?.Question_ID),
+    deleteQuestion: adminAction(p => p.questionId),
+    importQuestions: adminAction(),
+    createAssessmentSet: adminAction(p => p.set?.Set_ID),
+    updateAssessmentSet: adminAction(p => p.set?.Set_ID),
+    createBatch: adminAction(p => p.batch?.Batch_ID),
+    updateBatch: adminAction(p => p.batch?.Batch_ID),
+    assignCandidatesToBatch: adminAction(),
+    markCandidateAttendance: adminAction(p => `${p.batchId}:${p.candidateId}`)
+  }
+});
+
+export const GET = central.handleRequest;
+export const POST = central.handleRequest;

@@ -40,7 +40,7 @@ export const INITIAL_ADMIN_USERS: AdminUser[] = [
     Admin_Name: 'Poojasri',
     Email: 'poojasri@trustgrid.ai',
     Role: 'SUPER_ADMIN',
-    Password_Hash: 'Pooj@2004*',
+    Password_Hash: '',
     Account_Status: 'ACTIVE',
     Created_Date: '2026-01-10T09:00:00Z'
   }
@@ -61,7 +61,7 @@ export const INITIAL_USERS: User[] = [
 export const INITIAL_ASSESSMENT_MASTER: AssessmentMaster[] = [
   {
     Assessment_ID: 'ASM_APTITUDE',
-    Assessment_Name: 'Assessment 1: Aptitude Assessment',
+    Assessment_Name: 'Assessment 2 – Aptitude & Reasoning',
     Assessment_Type: 'APTITUDE',
     Duration_Minutes: 30,
     Total_Questions: 30,
@@ -73,7 +73,7 @@ export const INITIAL_ASSESSMENT_MASTER: AssessmentMaster[] = [
   },
   {
     Assessment_ID: 'ASM_COMPREHENSION',
-    Assessment_Name: 'Assessment 2: Test of Comprehension',
+    Assessment_Name: 'Assessment 1 – Communication, English & Comprehension',
     Assessment_Type: 'COMPREHENSION',
     Duration_Minutes: 30,
     Total_Questions: 30,
@@ -85,7 +85,7 @@ export const INITIAL_ASSESSMENT_MASTER: AssessmentMaster[] = [
   },
   {
     Assessment_ID: 'ASM_EI_SITUATIONAL',
-    Assessment_Name: 'Assessment 3: Emotional Intelligence & Situational Reaction',
+    Assessment_Name: 'Assessment 3 – Basic Psychometric Assessment',
     Assessment_Type: 'EI_SITUATIONAL',
     Duration_Minutes: 30,
     Total_Questions: 30,

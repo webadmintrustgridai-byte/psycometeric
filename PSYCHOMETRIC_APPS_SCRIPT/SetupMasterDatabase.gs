@@ -162,7 +162,7 @@ function seedInitialData(ss) {
   if (userSheet.getLastRow() <= 1) {
     userSheet.appendRow([
       'USR_000001', 'ORG_000001', 'Poojasri', 'poojasri@trustgrid.ai',
-      Utils.hashPassword('Pooj@2004*'), 'SUPER_ADMIN', 'ACTIVE', '', new Date().toISOString()
+      '', 'SUPER_ADMIN', 'ACTIVE', '', new Date().toISOString()
     ]);
   }
 

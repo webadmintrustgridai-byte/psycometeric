@@ -45,7 +45,7 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
     Secondary_Email: '',
     Mobile_Number: '',
     WhatsApp_Number: '',
-    Date_of_Birth: '2004-01-01',
+    Date_of_Birth: '',
     Gender: 'PREFER_NOT_TO_SAY' as 'MALE' | 'FEMALE' | 'OTHER' | 'PREFER_NOT_TO_SAY',
     Photograph_URL: '',
     // Education
@@ -120,6 +120,17 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
     if (!formData.Primary_Email.trim() || !formData.Primary_Email.includes('@')) {
       setActiveTab('PERSONAL');
       setError('A valid primary email address is required.');
+      return;
+    }
+    // The candidate's password is made from these two, so neither may be missing.
+    if (formData.Mobile_Number.replace(/\D/g, '').length < 10) {
+      setActiveTab('PERSONAL');
+      setError('A mobile number with at least 10 digits is required.');
+      return;
+    }
+    if (!formData.Date_of_Birth) {
+      setActiveTab('PERSONAL');
+      setError('Date of Birth is required.');
       return;
     }
     if (!formData.College_Name.trim()) {

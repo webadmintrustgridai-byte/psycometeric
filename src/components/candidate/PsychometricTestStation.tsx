@@ -10,7 +10,8 @@ import {
   AssessmentMaster,
   QuestionBankItem,
   AssessmentAttempt,
-  QuestionSetCode
+  QuestionSetCode,
+  formatSetLabel
 } from '../../types';
 import { ApiService } from '../../services/apiService';
 import {
@@ -74,7 +75,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
 
   // Test State
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [passageFontSize, setPassageFontSize] = useState<'sm' | 'base' | 'lg'>('sm');
+  const [passageFontSize, setPassageFontSize] = useState<'sm' | 'base' | 'lg'>('base');
   const [responses, setResponses] = useState<Record<string, { selectedAnswer: 'A' | 'B' | 'C' | 'D' | ''; timeTakenSeconds: number }>>(() => {
     const existing = ApiService.getResponsesForAttempt(attempt.Attempt_ID);
     const map: Record<string, { selectedAnswer: 'A' | 'B' | 'C' | 'D' | ''; timeTakenSeconds: number }> = {};
@@ -112,7 +113,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
   const passageThemes = {
     1: {
       number: 1,
-      name: 'Passage 1 (Blue Theme)',
+      name: 'Passage 1',
       range: 'Q1 – Q10',
       label: 'Passage 1',
       themeName: 'Blue Theme',
@@ -127,7 +128,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
     },
     2: {
       number: 2,
-      name: 'Passage 2 (Green Theme)',
+      name: 'Passage 2',
       range: 'Q11 – Q20',
       label: 'Passage 2',
       themeName: 'Green Theme',
@@ -142,7 +143,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
     },
     3: {
       number: 3,
-      name: 'Passage 3 (Purple Theme)',
+      name: 'Passage 3',
       range: 'Q21 – Q30',
       label: 'Passage 3',
       themeName: 'Purple Theme',
@@ -199,7 +200,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
             attempt.Attempt_ID,
             `Tab switch detected. Warning count: ${newCount}`
           );
-          setShowSecurityWarning(`Warning: Navigation away from the assessment tab is strictly monitored. Incident logged (${newCount}).`);
+          setShowSecurityWarning(`You left the assessment tab. This has been recorded (${newCount}).`);
           setTimeout(() => setShowSecurityWarning(null), 5000);
           return newCount;
         });
@@ -210,16 +211,20 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
       const isFull = Boolean(document.fullscreenElement);
       setIsFullscreen(isFull);
       if (!isFull) {
-        setShowSecurityWarning('Assessment policy requires full-screen mode during campus supervision.');
+        setShowSecurityWarning('Please return to full screen to continue the assessment.');
         setTimeout(() => setShowSecurityWarning(null), 4000);
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Block Ctrl+C, Ctrl+X, Ctrl+U, PrintScreen
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'x' || e.key === 'u' || e.key === 's')) {
+      if ((e.ctrlKey || e.metaKey) && (['c', 'v', 'x', 'u', 's', 'p', 'a'].includes(e.key.toLowerCase()))) {
         e.preventDefault();
-        setShowSecurityWarning('Copying, cutting, or inspecting assessment content is disabled.');
+        setShowSecurityWarning('Copying, pasting, printing and selecting text are disabled during the assessment.');
+        setTimeout(() => setShowSecurityWarning(null), 3000);
+      }
+      if (e.key === 'PrintScreen') {
+        e.preventDefault();
+        setShowSecurityWarning('Screen capture is not permitted during the assessment.');
         setTimeout(() => setShowSecurityWarning(null), 3000);
       }
     };
@@ -328,37 +333,21 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
 
           <div>
             <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Assessment Finalized
+              Assessment submitted
             </span>
             <h1 className="text-2xl font-black text-slate-900 mt-2">
               {assessmentMaster.Assessment_Name}
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Candidate: <span className="font-semibold text-slate-800">{candidate.Full_Name}</span> ({candidate.Candidate_ID}) • Paper:{' '}
+              Candidate: <span className="font-semibold text-slate-800">{candidate.Full_Name}</span> • Paper:{' '}
               <span className="font-bold text-blue-900">
-                {activeSet === 'SET_A' ? 'SET A' : activeSet === 'SET_B' ? 'SET B' : 'SET C'}
+                {formatSetLabel(activeSet)}
               </span>
             </p>
           </div>
 
-          {/* Score Snapshot */}
-          <div className="p-6 bg-slate-50 rounded-2xl border border-slate-200 max-w-md mx-auto grid grid-cols-2 gap-4">
-            <div>
-              <span className="text-xs font-bold text-slate-500 uppercase block">Score Achieved</span>
-              <span className="text-3xl font-black text-slate-900 mt-1 block">
-                {submissionResult?.totalScore ?? attempt.Score} / {submissionResult?.totalPossible ?? attempt.Total_Marks ?? 30}
-              </span>
-            </div>
-            <div>
-              <span className="text-xs font-bold text-slate-500 uppercase block">Percentage</span>
-              <span className="text-3xl font-black text-blue-900 mt-1 block">
-                {submissionResult?.percentageScore ?? Math.round((attempt.Score / (attempt.Total_Marks || 30)) * 100)}%
-              </span>
-            </div>
-          </div>
-
-          <div className="p-4 bg-blue-50/50 rounded-2xl border border-blue-200 text-xs text-slate-600 leading-relaxed max-w-lg mx-auto">
-            <span className="font-bold text-blue-950">Campus Assessment Record Archived & Coordinator Notified:</span> Your score, paper set ({activeSet.replace('_', ' ')}), section evaluation, and responses have been written to Google Sheets and dispatched via alert email to the assessment coordinator.
+          <div className="p-4 bg-blue-50/50 rounded-2xl border border-blue-200 text-sm text-slate-700 leading-relaxed max-w-lg mx-auto">
+            <span className="font-bold text-blue-950">Submission confirmed.</span> Your answers have been saved and can no longer be changed.
           </div>
 
           <div className="pt-2">
@@ -366,7 +355,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
               onClick={onFinish}
               className="px-6 py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md transition-all inline-flex items-center gap-2"
             >
-              <span>Return to Assessment Station</span>
+              <span>Return to my assessments</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -386,14 +375,14 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
       {/* Top Banner: Candidate Info, Assessment Name & Countdown Timer */}
       <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between flex-wrap gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-blue-900 text-white flex items-center justify-center font-bold shadow-sm">
+          <div className="w-10 h-10 flex-shrink-0 rounded-2xl bg-blue-900 text-white flex items-center justify-center font-bold shadow-sm">
             {currentIndex + 1}
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm font-black text-slate-900">{assessmentMaster.Assessment_Name}</h2>
               <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-900 border border-blue-200">
-                Paper: {activeSet === 'SET_A' ? 'SET A' : activeSet === 'SET_B' ? 'SET B' : 'SET C'}
+                {formatSetLabel(activeSet)}
               </span>
               {isComprehension && (
                 <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${currentTheme.badge}`}>
@@ -402,7 +391,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
               )}
             </div>
             <p className="text-[11px] text-slate-500">
-              {candidate.Full_Name} • Roll: <span className="font-mono font-semibold">{candidate.College_ID_Number}</span>
+              {candidate.Full_Name}
             </p>
           </div>
         </div>
@@ -421,7 +410,8 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
             <button
               onClick={handleRequestFullscreen}
               className="p-2 text-slate-500 hover:text-blue-900 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
-              title="Enter Fullscreen"
+              title="Enter full screen"
+              aria-label="Enter full screen"
             >
               <Maximize2 className="w-4 h-4" />
             </button>
@@ -456,7 +446,6 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                     : 'bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100'
                 }`}
               >
-                <span>📘</span>
                 <span>Passage 1 (Q1–10)</span>
               </button>
 
@@ -469,7 +458,6 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                     : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
                 }`}
               >
-                <span>📗</span>
                 <span>Passage 2 (Q11–20)</span>
               </button>
 
@@ -482,7 +470,6 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                     : 'bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100'
                 }`}
               >
-                <span>📙</span>
                 <span>Passage 3 (Q21–30)</span>
               </button>
             </div>
@@ -493,12 +480,9 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 <span className={`text-[11px] font-black uppercase px-2.5 py-1 rounded-lg ${currentTheme.badge}`}>
                   {currentTheme.name}
                 </span>
-                <span className="text-[11px] font-bold text-slate-500 hidden sm:inline">
-                  (1,500 – 3,000 Words • CAT/GMAT)
-                </span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold text-slate-400">Zoom:</span>
+                <span className="text-xs font-bold text-slate-600">Text size</span>
                 <div className="flex items-center bg-slate-100 rounded-lg p-0.5">
                   <button
                     type="button"
@@ -543,9 +527,9 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
             <div className="bg-slate-50/80 p-5 rounded-3xl border border-slate-200 shadow-sm max-h-72 overflow-y-auto space-y-2">
               <div className="flex items-center gap-2 text-xs font-bold text-blue-900 uppercase tracking-wider">
                 <BookOpen className="w-4 h-4" />
-                <span>Workplace Professional Scenario</span>
+                <span>Workplace scenario</span>
               </div>
-              <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line font-sans">
+              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line font-sans">
                 {currentQuestion.Situation_Text}
               </p>
             </div>
@@ -573,12 +557,12 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 }`}
               >
                 <Bookmark className="w-3.5 h-3.5" />
-                <span>{markedForReview[currentQuestion?.Question_ID] ? 'Marked for Review' : 'Mark for Review'}</span>
+                <span>{markedForReview[currentQuestion?.Question_ID] ? 'Marked for review' : 'Mark for review'}</span>
               </button>
             </div>
 
             {/* Question Text */}
-            <p className="text-sm font-bold text-slate-900 leading-relaxed">
+            <p className="text-base font-bold text-slate-900 leading-relaxed">
               {currentQuestion?.Question_Text}
             </p>
 
@@ -596,7 +580,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                     key={opt.key}
                     type="button"
                     onClick={() => handleSelectOption(opt.key as any)}
-                    className={`w-full text-left p-4 rounded-2xl border text-xs font-medium transition-all flex items-start gap-3 ${
+                    className={`w-full text-left p-4 rounded-2xl border text-sm font-medium transition-all flex items-start gap-3 ${
                       isSelected
                         ? 'border-blue-900 bg-blue-50/50 text-blue-950 font-bold shadow-sm'
                         : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
@@ -629,10 +613,14 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 <span>Previous</span>
               </button>
 
-              <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Autosaved</span>
-              </span>
+              {responses[currentQuestion?.Question_ID]?.selectedAnswer ? (
+                <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Answer saved</span>
+                </span>
+              ) : (
+                <span className="text-xs text-slate-600 font-semibold">Not answered</span>
+              )}
 
               {currentIndex < questions.length - 1 ? (
                 <button
@@ -650,7 +638,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                   className="px-5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-sm flex items-center gap-1.5"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Submit Assessment</span>
+                  <span>Submit assessment</span>
                 </button>
               )}
             </div>
@@ -662,10 +650,10 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                    Question Palette • 3 Passage Clusters (30 Questions)
+                    Question navigator
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    Click any question number to instantly navigate. Color themes distinguish each 1,500+ word passage.
+                    Select a question number to go to it. Colours show the passage each question belongs to.
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-[10px] text-slate-600 font-bold">
@@ -683,7 +671,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                       Passage 1 (Q1 – 10)
                     </span>
                     <span className="text-[10px] font-bold text-blue-900">
-                      {questions.slice(0, 10).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 Done
+                      {questions.slice(0, 10).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-1.5">
@@ -724,7 +712,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                       Passage 2 (Q11 – 20)
                     </span>
                     <span className="text-[10px] font-bold text-emerald-900">
-                      {questions.slice(10, 20).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 Done
+                      {questions.slice(10, 20).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-1.5">
@@ -765,7 +753,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                       Passage 3 (Q21 – 30)
                     </span>
                     <span className="text-[10px] font-bold text-purple-900">
-                      {questions.slice(20, 30).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 Done
+                      {questions.slice(20, 30).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-1.5">
@@ -808,7 +796,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
         {!currentQuestion?.Passage_Text && (
           <div className="lg:col-span-4 space-y-4">
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Question Navigator</h3>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Question navigator</h3>
 
               {/* Legend */}
               <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-600 font-semibold border-b border-slate-100 pb-3">
@@ -854,7 +842,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                   className="w-full py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md transition-all flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Submit Assessment</span>
+                  <span>Submit assessment</span>
                 </button>
               </div>
             </div>
@@ -872,8 +860,8 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Confirm Final Submission</h3>
-                <p className="text-xs text-slate-500">Single attempt rule applies. Answers cannot be modified after submission.</p>
+                <h3 className="text-base font-extrabold text-slate-900">Submit this assessment?</h3>
+                <p className="text-xs text-slate-500">You have one attempt. You cannot change your answers after submitting.</p>
               </div>
             </div>
 
@@ -899,7 +887,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 onClick={() => setShowConfirmModal(false)}
                 className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
               >
-                Back to Test
+                Return to assessment
               </button>
               <button
                 type="button"
@@ -907,7 +895,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
                 className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Confirm & Submit</span>
+                <span>Submit</span>
               </button>
             </div>
           </div>

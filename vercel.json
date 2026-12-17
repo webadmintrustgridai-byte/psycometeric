@@ -1,5 +1,9 @@
 {
   "version": 2,
+  "functions": {
+    "api/central.js": { "maxDuration": 60 }
+  },
+  "crons": [{ "path": "/api/central", "schedule": "45 3 * * *" }],
   "rewrites": [
     {
       "source": "/(.*)",
