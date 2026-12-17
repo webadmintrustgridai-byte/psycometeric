@@ -14,7 +14,6 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  ArrowLeft,
 } from 'lucide-react';
 
 interface AuthScreenProps {
@@ -28,12 +27,9 @@ const checkIsAdminPath = (): boolean => {
   return p === '/admin' || p.startsWith('/admin/') || p.includes('/admin') || h.includes('admin');
 };
 
-type AuthView = 'login' | 'forgot' | 'reset';
-
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   // Admin is strictly accessed by URL link (/admin or #admin)
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => checkIsAdminPath());
-  const [view, setView] = useState<AuthView>('login');
 
   // Administrator sign-in. Never pre-fill these fields.
   const [adminEmail, setAdminEmail] = useState('');
@@ -49,31 +45,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   const [codeRequested, setCodeRequested] = useState(false);
   const [code, setCode] = useState('');
 
-  // Forgot & reset password state
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
-  const [resetToken, setResetToken] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
-  const [resetDone, setResetDone] = useState(false);
-
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  // Detect recovery hash or browser URL changes
+  // Detect browser URL changes
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const hashParams = new URLSearchParams(window.location.hash.slice(1));
-      const token = hashParams.get('access_token');
-      if (hashParams.get('type') === 'recovery' && token) {
-        setResetToken(token);
-        setView('reset');
-        window.history.replaceState(window.history.state, '', window.location.pathname);
-      }
-    }
-
     const handleUrlChange = () => {
       setIsAdminRoute(checkIsAdminPath());
     };
@@ -85,16 +62,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
       window.removeEventListener('hashchange', handleUrlChange);
     };
   }, []);
-
-  const switchView = (next: AuthView) => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setCodeRequested(false);
-    setCode('');
-    setForgotSuccess(null);
-    setResetDone(false);
-    setView(next);
-  };
 
   // Handle Master Admin Login (Only on /admin)
   const handleAdminSubmit = async (e: React.FormEvent) => {
@@ -151,51 +118,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
     }
   };
 
-  const handleForgotSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setForgotSuccess(null);
-    if (!forgotEmail.trim() || !forgotEmail.includes('@')) {
-      setErrorMsg('Please enter a valid registered email address.');
-      return;
-    }
-    setLoading(true);
-    const res = await ApiService.forgotPassword(forgotEmail.trim());
-    setLoading(false);
-    if (!res.success) {
-      setErrorMsg(res.message || 'Could not send reset link.');
-      return;
-    }
-    setForgotSuccess(
-      res.message || 'If an account uses this email address, a password reset link has been sent.',
-    );
-  };
-
-  const handleResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    if (newPassword.length < 8) {
-      setErrorMsg('Password must be at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setErrorMsg('Password and confirm password do not match.');
-      return;
-    }
-    setLoading(true);
-    const res = await ApiService.resetPassword(resetToken, newPassword);
-    setLoading(false);
-    if (!res.success) {
-      setErrorMsg(res.message || 'Could not update password.');
-      return;
-    }
-    setResetDone(true);
-  };
-
   // =========================================================================
   // CASE 1: ADMIN PORTAL ACCESSED EXCLUSIVELY VIA LINK (/admin or #admin)
   // =========================================================================
-  if (isAdminRoute && view !== 'forgot' && view !== 'reset') {
+  if (isAdminRoute) {
     return (
       <div className="min-h-screen bg-gradient-to-b from-slate-900 via-blue-950 to-slate-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
         <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
@@ -246,18 +172,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Password <span className="text-rose-600">*</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => switchView('forgot')}
-                    className="text-[11px] font-semibold text-blue-700 hover:underline"
-                  >
-                    Forgot Password?
-                  </button>
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Password <span className="text-rose-600">*</span>
+                </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5 pointer-events-none" />
                   <input
@@ -320,7 +237,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   }
 
   // =========================================================================
-  // CASE 2: PUBLIC CANDIDATE PORTAL (LOGIN / SIGNUP / FORGOT PASSWORD / RESET)
+  // CASE 2: PUBLIC CANDIDATE PORTAL (SIGN IN)
   // =========================================================================
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-blue-50/20 to-slate-100 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
@@ -346,14 +263,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
 
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white py-8 px-6 shadow-xl rounded-3xl border border-slate-200 sm:px-8 space-y-5">
-          {view === 'login' && (
-            <div className="text-center">
-              <h3 className="text-base font-bold text-slate-900">Candidate Sign In</h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Enter your registered email ID and password to begin your assessment.
-              </p>
-            </div>
-          )}
+          <div className="text-center">
+            <h3 className="text-base font-bold text-slate-900">Candidate Sign In</h3>
+            <p className="mt-1 text-xs text-slate-600">
+              Enter your registered email ID and password to begin your assessment.
+            </p>
+          </div>
 
           {errorMsg && (
             <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
@@ -368,9 +283,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
-          {view === 'login' && (
-            <>
-              <form onSubmit={handleCandidateSignIn} className="space-y-4">
+          <form onSubmit={handleCandidateSignIn} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Registered Email Address <span className="text-rose-600">*</span>
@@ -390,18 +303,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Password <span className="text-rose-600">*</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => switchView('forgot')}
-                      className="text-[11px] font-semibold text-blue-700 hover:underline"
-                    >
-                      Forgot Password?
-                    </button>
-                  </div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Password <span className="text-rose-600">*</span>
+                  </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5 pointer-events-none" />
                     <input
@@ -457,142 +361,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
-            </>
-          )}
-
-          {view === 'forgot' && (
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Forgot Password</h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  Enter your registered email address and we will send a password reset link.
-                </p>
-              </div>
-              {forgotSuccess ? (
-                <div className="space-y-4">
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-                    {forgotSuccess}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchView('login')}
-                    className="w-full py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl"
-                  >
-                    Back to Login
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleForgotSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Registered Email Address <span className="text-rose-600">*</span>
-                    </label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5 pointer-events-none" />
-                      <input
-                        type="email"
-                        required
-                        value={forgotEmail}
-                        onChange={e => setForgotEmail(e.target.value)}
-                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        placeholder="Enter your registered email address"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl disabled:opacity-50"
-                  >
-                    {loading ? 'Sending…' : 'Send Reset Link'}
-                  </button>
-                </form>
-              )}
-              <button
-                type="button"
-                onClick={() => switchView('login')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Back to Login
-              </button>
-            </div>
-          )}
-
-          {view === 'reset' && (
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Set New Password</h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  Choose a new password for your TRUSTGRID.AI account.
-                </p>
-              </div>
-              {resetDone ? (
-                <div className="space-y-4">
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-                    Your password has been updated. You can now sign in.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchView('login')}
-                    className="w-full py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl"
-                  >
-                    Login
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleResetSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      New Password <span className="text-rose-600">*</span>
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5 pointer-events-none" />
-                      <input
-                        type={showResetPassword ? 'text' : 'password'}
-                        required
-                        minLength={8}
-                        value={newPassword}
-                        onChange={e => setNewPassword(e.target.value)}
-                        className="w-full pl-10 pr-10 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        placeholder="Enter new password"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword(prev => !prev)}
-                        aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                        aria-pressed={showResetPassword}
-                        className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700"
-                      >
-                        {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Confirm Password <span className="text-rose-600">*</span>
-                    </label>
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      value={confirmPassword}
-                      onChange={e => setConfirmPassword(e.target.value)}
-                      className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                      placeholder="Confirm new password"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl disabled:opacity-50"
-                  >
-                    {loading ? 'Updating…' : 'Update Password'}
-                  </button>
-                </form>
-              )}
-            </div>
-          )}
         </div>
       </div>
     </div>
