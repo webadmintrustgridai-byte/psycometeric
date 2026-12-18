@@ -93,7 +93,7 @@ export const App: React.FC = () => {
 
       {/* Clean Footer */}
       <footer className="border-t border-slate-200 bg-white py-4 px-6 text-center text-xs text-slate-400">
-        &copy; 2026 TRUSTGRID.AI • Online Psychometric Assessment Platform
+        &copy; 2026 TRUSTGRID.AI • DeepVector – Psychometrics
       </footer>
 
     </div>

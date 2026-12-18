@@ -139,7 +139,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             TRUSTGRID<span className="text-blue-400">.AI</span>
           </h2>
           <p className="text-xs font-bold text-blue-200/80 uppercase tracking-widest mt-1">
-            Administrator Portal
+            DeepVector – Psychometrics · Admin Portal
           </p>
         </div>
 
@@ -257,7 +257,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
           TRUSTGRID<span className="text-blue-700">.AI</span>
         </h2>
         <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mt-1">
-          Online Psychometric Assessment Platform
+          DeepVector – Psychometrics
         </p>
       </div>
 

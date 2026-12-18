@@ -127,11 +127,12 @@ export const ReportViewerModal: React.FC<ReportViewerModalProps> = ({
           {/* Printable Brand Header */}
           <div className="border-b-2 border-blue-900 pb-4 flex items-center justify-between">
             <div className="flex items-center gap-2">
+              <img src="/trustgrid-logo.png" alt="TRUSTGRID.AI" className="h-7 w-auto object-contain" />
               <span className="font-extrabold text-xl text-blue-900 tracking-tight">
                 TRUSTGRID<span className="text-slate-900">.AI</span>
               </span>
               <span className="text-xs text-slate-400 font-semibold pl-2 border-l border-slate-200">
-                Online Psychometric Assessment Platform
+                DeepVector – Psychometrics
               </span>
             </div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">

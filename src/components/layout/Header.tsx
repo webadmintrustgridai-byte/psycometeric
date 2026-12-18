@@ -37,8 +37,8 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="font-extrabold text-lg text-slate-900 tracking-tight leading-none">
                 TRUSTGRID<span className="text-blue-700">.AI</span>
               </span>
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5 hidden sm:block">
-                Online Psychometric Assessment Platform
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5 block">
+                DeepVector – Psychometrics
               </span>
             </div>
           </div>
