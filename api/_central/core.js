@@ -19,6 +19,14 @@ export const APPLICATION_IDS = [
   "hackathon_submission",
 ];
 
+/** Shown in the authenticator app, so that separate administrators can tell their codes apart. */
+const APPLICATION_NAMES = {
+  online_application: "Online Application",
+  video_portal: "Video Portal",
+  online_testing: "Online Testing",
+  hackathon_submission: "Hackathon",
+};
+
 export class CentralAuthError extends Error {
   constructor(message, status, code = "") {
     super(message);
@@ -390,15 +398,36 @@ export function createCentralAuth(options) {
     };
   }
 
-  async function resolveRole(authUserId) {
-    const role = await rpc("resolve_active_platform_role", { p_auth_user_id: authUserId });
+  /**
+   * The platform's Super Admin opens every application with the same email and password.
+   * An application can also have an administrator of its own, named in the account's app_metadata,
+   * which only the server key can write. That account is a "super_admin" in this application alone.
+   */
+  async function resolveRole(user) {
+    const adminOf = user.app_metadata?.admin_of;
+    if (adminOf) return adminOf === applicationId ? "super_admin" : "other_admin";
+    const role = await rpc("resolve_active_platform_role", { p_auth_user_id: user.id });
     return role === "super_admin" || role === "reviewer" ? role : null;
+  }
+
+  const canAdminister = (role) =>
+    role === "super_admin" || (role === "reviewer" && Boolean(options.allowReviewers));
+
+  async function refuseAdmin(session, role) {
+    await endSession(session.access_token, "local").catch(() => {});
+    await auditSignIn("admin.login", "denied", session.user.id, "role_not_active");
+    throw new CentralAuthError(
+      role === "other_admin"
+        ? "This administrator account is not for this application. Sign in with this application's own administrator account."
+        : "Access denied for this administrator account.",
+      403,
+    );
   }
 
   function toAdminIdentity(user, role) {
     if (!user.email) throw new CentralAuthError("Administrator account is incomplete.", 403);
     const name = user.user_metadata?.full_name ?? user.user_metadata?.name;
-    const fallback = role === "super_admin" ? "Super Administrator" : "Reviewer";
+    const fallback = role === "super_admin" ? "Administrator" : "Reviewer";
     return {
       authUserId: user.id,
       email: normalizeCentralEmail(user.email),
@@ -627,17 +656,26 @@ export function createCentralAuth(options) {
     };
   }
 
-  async function continueAdmin(session, role, code, request) {
+  /** With offerSetup, an account without an authenticator gets the QR code as part of signing in. */
+  async function continueAdmin(session, role, code, request, offerSetup) {
     if (role !== "super_admin" || !requireAdminMfa) {
       return finishAdmin(request, session, role);
     }
     const factor = (await listTotpFactors(session.access_token)).find(
       (item) => item.status === "verified",
     );
+    if (!factor && offerSetup) {
+      const { qrCode, secret, cookieHeaders } = await startMfaSetup(session, request);
+      return {
+        step: "totp",
+        setup: { qrCode, secret },
+        message: "Scan the QR code with an authenticator app, then enter the 6-digit code it shows.",
+        cookieHeaders,
+      };
+    }
     if (!factor) {
       throw new CentralAuthError(
-        options.mfaSetupMessage ??
-          "Set up your authenticator in the Loom Video Portal admin sign-in first, then sign in here.",
+        options.mfaSetupMessage ?? "Set up your authenticator to finish signing in.",
         403,
         "mfa_not_enrolled",
       );
@@ -656,12 +694,12 @@ export function createCentralAuth(options) {
     );
     return {
       step: "totp",
-      message: "Enter the code from your Super Admin authenticator.",
+      message: "Enter the code from your authenticator app.",
       cookieHeaders: [cookie(request, cookieNames.pending, pending, PENDING_MAX_AGE_SECONDS)],
     };
   }
 
-  async function signInAdmin(email, password, code, request) {
+  async function signInAdmin(email, password, code, request, { offerSetup = false } = {}) {
     const { session, isUnconfirmed } = await checkPassword(email, password);
     if (isUnconfirmed) {
       throw new CentralAuthError("Verify the administrator email before signing in.", 403);
@@ -670,19 +708,18 @@ export function createCentralAuth(options) {
       await auditSignIn("admin.login", "failure", null, "invalid_credentials");
       throw new CentralAuthError("Invalid administrator or reviewer credentials.", 401);
     }
-    const role = await resolveRole(session.user.id);
-    if (!role || (role === "reviewer" && !options.allowReviewers)) {
-      await endSession(session.access_token, "local").catch(() => {});
-      await auditSignIn("admin.login", "denied", session.user.id, "role_not_active");
-      throw new CentralAuthError("Access denied for this administrator account.", 403);
-    }
-    return continueAdmin(session, role, code, request);
+    const role = await resolveRole(session.user);
+    if (!canAdminister(role)) return refuseAdmin(session, role);
+    return continueAdmin(session, role, code, request, offerSetup);
   }
 
   async function verifyAdminCode(request, code) {
     const pending = await readPending(request, "totp");
     const session = await verifyTotp(pending.accessToken, pending.factorId, String(code).trim());
-    return finishAdmin(request, session, "super_admin");
+    const role = await resolveRole(session.user);
+    if (role !== "super_admin") return refuseAdmin(session, role);
+    if (pending.isSetup) await auditSignIn("admin.mfa_enrolled", "success", session.user.id);
+    return finishAdmin(request, session, role);
   }
 
   /** For the sign-in page that candidates and the administrator share. */
@@ -697,7 +734,7 @@ export function createCentralAuth(options) {
       const pendingUser = ((await readJson(lookup))?.users ?? []).find(
         (item) => normalizeCentralEmail(item.email) === normalized,
       );
-      if (!pendingUser?.id || (await resolveRole(pendingUser.id))) {
+      if (!pendingUser?.id || (await resolveRole(pendingUser))) {
         throw new CentralAuthError("Verify the administrator email before signing in.", 403);
       }
       await confirmUnconfirmedEmail(normalized);
@@ -707,22 +744,26 @@ export function createCentralAuth(options) {
       await auditSignIn("login", "failure", null, "invalid_credentials");
       throw new CentralAuthError("The email address or password is not correct.", 401);
     }
-    const role = await resolveRole(session.user.id);
-    return role
-      ? continueAdmin(session, role, "", request)
-      : continueCandidate(normalized, session, request);
+    const role = await resolveRole(session.user);
+    if (!role) return continueCandidate(normalized, session, request);
+    if (!canAdminister(role)) return refuseAdmin(session, role);
+    return continueAdmin(session, role, "", request, true);
   }
 
   async function beginMfaEnrollment(email, password, request) {
     const { session } = await checkPassword(email, password);
     if (!session) throw new CentralAuthError("Invalid administrator credentials.", 401);
-    if ((await resolveRole(session.user.id)) !== "super_admin") {
-      throw new CentralAuthError("Only the active Super Admin may enroll MFA.", 403);
+    if ((await resolveRole(session.user)) !== "super_admin") {
+      throw new CentralAuthError("Only this application's administrator may set this up.", 403);
     }
+    return startMfaSetup(session, request);
+  }
+
+  async function startMfaSetup(session, request) {
     const factors = await listTotpFactors(session.access_token);
     if (factors.some((factor) => factor.status === "verified")) {
       throw new CentralAuthError(
-        "Super Admin MFA is already enrolled. Sign in with an authenticator code.",
+        "The authenticator is already set up. Sign in with a code from it.",
         409,
       );
     }
@@ -733,20 +774,29 @@ export function createCentralAuth(options) {
         accessToken: session.access_token,
       });
     }
+    // The Super Admin has one authenticator for all applications, so it carries no application name.
+    const label = session.user.app_metadata?.admin_of
+      ? `TRUSTGRID ${APPLICATION_NAMES[applicationId]}`
+      : "TRUSTGRID.AI";
     const response = await authRequest("/auth/v1/factors", {
       accessToken: session.access_token,
-      body: { factor_type: "totp", friendly_name: "TRUSTGRID Super Admin", issuer: "TRUSTGRID.AI" },
+      body: {
+        factor_type: "totp",
+        friendly_name: `${label} admin`,
+        issuer: label,
+      },
     });
     const factor = await readJson(response);
     if (!response.ok || typeof factor?.id !== "string" || !factor.totp?.qr_code) {
       if (response.status >= 500) throw new CentralAuthUnavailableError();
-      throw new CentralAuthError("Super Admin MFA setup could not be started.", 400);
+      throw new CentralAuthError("The authenticator setup could not be started. Please try again.", 400);
     }
     const qrCode = factor.totp.qr_code;
     const pending = await seal(
       "pending",
       {
         kind: "totp",
+        isSetup: true,
         accessToken: session.access_token,
         factorId: factor.id,
         nonce: crypto.randomUUID(),
@@ -755,6 +805,7 @@ export function createCentralAuth(options) {
     );
     return {
       factorId: factor.id,
+      secret: factor.totp.secret ?? "",
       qrCode: qrCode.startsWith("data:")
         ? qrCode
         : `data:image/svg+xml;utf-8,${encodeURIComponent(qrCode)}`,
@@ -768,8 +819,8 @@ export function createCentralAuth(options) {
       throw new CentralAuthError("MFA setup expired. Start again.", 401);
     }
     const session = await verifyTotp(pending.accessToken, factorId, code);
-    if ((await resolveRole(session.user.id)) !== "super_admin") {
-      throw new CentralAuthError("Only the active Super Admin may enroll MFA.", 403);
+    if ((await resolveRole(session.user)) !== "super_admin") {
+      throw new CentralAuthError("Only this application's administrator may set this up.", 403);
     }
     await auditSignIn("admin.mfa_enrolled", "success", session.user.id);
     return finishAdmin(request, session, "super_admin");
@@ -813,13 +864,12 @@ export function createCentralAuth(options) {
 
     const claims = readClaims(accessToken);
     if (claims.sub !== user.id) return signedOut;
-    const role = await resolveRole(user.id);
+    const role = await resolveRole(user);
     let value;
     if (role) {
       if (
-        role === "super_admin"
-          ? requireAdminMfa && claims.aal !== "aal2"
-          : !options.allowReviewers
+        !canAdminister(role) ||
+        (role === "super_admin" && requireAdminMfa && claims.aal !== "aal2")
       ) {
         return signedOut;
       }
@@ -1439,8 +1489,8 @@ export function createCentralAuth(options) {
 
   async function respondToSignIn(result) {
     if (result.step) {
-      const { step, message, cookieHeaders } = result;
-      return json({ success: false, step, message }, 200, cookieHeaders);
+      const { step, message, setup, cookieHeaders } = result;
+      return json({ success: false, step, message, ...(setup && { setup }) }, 200, cookieHeaders);
     }
     const isAdmin = Boolean(result.identity.role);
     const session = isAdmin
@@ -1605,7 +1655,9 @@ export function createCentralAuth(options) {
             throw new CentralAuthError("Enter your registered email address and password.", 400);
           }
           if (body.portal === "admin") {
-            return respondToSignIn(await signInAdmin(email, password, "", request));
+            return respondToSignIn(
+              await signInAdmin(email, password, "", request, { offerSetup: true }),
+            );
           }
           return respondToSignIn(
             body.portal === "any"

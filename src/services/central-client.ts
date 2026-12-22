@@ -13,10 +13,19 @@ export interface CentralUser {
 
 export type CentralStepName = "email_code" | "signup_email_code" | "totp";
 
+export interface AuthenticatorSetup {
+  /** The image address of the QR code. */
+  qrCode: string;
+  /** The same key as text, for typing into the authenticator app. */
+  secret: string;
+}
+
 export interface CentralReply {
   success: boolean;
   message?: string;
   step?: CentralStepName;
+  /** Sent with the "totp" step when the administrator has no authenticator yet. */
+  setup?: AuthenticatorSetup;
   email?: string;
   candidateId?: string;
   verified?: boolean;

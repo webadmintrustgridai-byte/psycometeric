@@ -52,7 +52,7 @@ import {
 } from '../data/initialSeedData';
 import { ADMIN_ALERT_EMAIL } from '../config';
 import { ScoringEngine } from './scoringEngine';
-import { centralAuth, CentralStepName, CentralUser } from './central-client';
+import { AuthenticatorSetup, centralAuth, CentralStepName, CentralUser } from './central-client';
 
 const STORAGE_KEYS = {
   CANDIDATES: 'tg_db_1_candidates_v5',
@@ -418,6 +418,7 @@ export const ApiService = {
     session?: AuthSession;
     message?: string;
     step?: CentralStepName;
+    setup?: AuthenticatorSetup;
     restart?: boolean;
   }> {
     const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
@@ -425,7 +426,8 @@ export const ApiService = {
       ? await centralAuth.verify(isAdmin ? 'totp' : 'email_code', code)
       : await centralAuth.login(email.trim(), password, isAdmin ? 'admin' : 'candidate');
     if (!reply.success || !reply.user) {
-      return { success: false, step: reply.step, restart: reply.restart, message: reply.message };
+      const { step, setup, restart, message } = reply;
+      return { success: false, step, setup, restart, message };
     }
 
     const signedIn = reply.user;

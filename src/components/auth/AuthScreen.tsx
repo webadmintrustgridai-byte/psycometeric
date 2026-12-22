@@ -7,6 +7,7 @@
 import React, { useState, useEffect } from 'react';
 import { AuthSession } from '../../types';
 import { ApiService } from '../../services/apiService';
+import { AuthenticatorSetup } from '../../services/central-client';
 import {
   Lock,
   Mail,
@@ -44,6 +45,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   // Second step: a code from the authenticator (admin) or from the registered email (candidate)
   const [codeRequested, setCodeRequested] = useState(false);
   const [code, setCode] = useState('');
+  const [setup, setSetup] = useState<AuthenticatorSetup | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -76,8 +78,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
       } else if (res.step) {
         setCode('');
         setCodeRequested(true);
+        setSetup(res.setup ?? null);
       } else {
-        if (res.restart) setCodeRequested(false);
+        if (res.restart) {
+          setCodeRequested(false);
+          setSetup(null);
+        }
         setErrorMsg(res.message || 'Invalid administrator email or password.');
       }
     } catch (err: any) {
@@ -197,6 +203,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
                   </button>
                 </div>
               </div>
+
+              {setup && (
+                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-3 text-xs text-blue-900">
+                  <p className="font-semibold">Set up your authenticator (first sign-in only)</p>
+                  <p>
+                    Open Google Authenticator or a similar app on your phone, add an account, and scan this QR
+                    code. Then enter the 6-digit code it shows.
+                  </p>
+                  <img
+                    src={setup.qrCode}
+                    alt="QR code to scan with your authenticator app"
+                    className="mx-auto h-48 w-48 rounded-lg bg-white p-2"
+                  />
+                  {setup.secret && (
+                    <p className="break-all">
+                      Cannot scan it? Type this key into the app: <strong>{setup.secret}</strong>
+                    </p>
+                  )}
+                </div>
+              )}
 
               {codeRequested && (
                 <div>
