@@ -77,7 +77,7 @@ export const ReportViewerModal: React.FC<ReportViewerModalProps> = ({
   }));
 
   const handleExportPdf = () => {
-    ReportGenerator.generatePsychometricPdf(candidate, scores, currentReport);
+    ReportGenerator.generatePsychometricPdf(candidate);
   };
 
   const handlePrint = () => {

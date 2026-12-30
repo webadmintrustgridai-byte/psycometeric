@@ -1,907 +1,488 @@
 /**
  * TRUSTGRID.AI - ONLINE PSYCHOMETRIC ASSESSMENT PLATFORM
- * PsychometricTestStation.tsx - Server-Authoritative 3-Assessment Engine & Anti-Cheating Suite
+ * PsychometricTestStation.tsx - One running assessment
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
+import { AssessmentAttempt, Candidate, formatSetLabel } from '../../types';
+import { ApiService, isFinished, serverNow, SYNC_REFUSED_EVENT, SyncProblem } from '../../services/apiService';
+import { OptionKey, optionOrder } from '../../utils/optionOrder';
 import {
-  Candidate,
-  AssessmentMaster,
-  QuestionBankItem,
-  AssessmentAttempt,
-  QuestionSetCode,
-  formatSetLabel
-} from '../../types';
-import { ApiService } from '../../services/apiService';
-import {
-  BrainCircuit,
-  Clock,
-  CheckCircle2,
-  AlertTriangle,
-  ArrowRight,
-  ArrowLeft,
-  Bookmark,
-  ShieldAlert,
-  ShieldCheck,
-  Maximize2,
-  BookOpen,
-  Send,
-  HelpCircle,
-  FileText,
-  RotateCcw,
-  Sparkles
+  AlertTriangle, ArrowLeft, ArrowRight, Bookmark, BookOpen, CheckCircle2, Clock, CloudOff, Maximize2, Send, ShieldAlert
 } from 'lucide-react';
 
 interface PsychometricTestStationProps {
   candidate: Candidate;
-  assessmentId: string;
-  initialSetCode?: QuestionSetCode;
-  onFinish: () => void;
+  /** The stored attempt. The portal reads it again after each download, so more time or a reset arrives here. */
+  attempt: AssessmentAttempt | undefined;
+  onSync: () => void;
+  onClose: (message?: string) => void;
 }
 
-export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = ({
-  candidate,
-  assessmentId,
-  initialSetCode,
-  onFinish
+type Delivery = 'SENDING' | 'SENT' | 'WAITING' | 'REFUSED';
+
+const TIME_WARNINGS = [600, 300, 60];
+const THEMES = [
+  { badge: 'bg-blue-700 text-white', border: 'border-blue-300' },
+  { badge: 'bg-emerald-700 text-white', border: 'border-emerald-300' },
+  { badge: 'bg-purple-700 text-white', border: 'border-purple-300' }
+];
+
+const formatTime = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+
+/** Tells the candidate whether the answers have arrived, and keeps sending them until they have. */
+const SubmittedScreen: React.FC<{ attempt: AssessmentAttempt; title: string; candidate: Candidate; onClose: () => void }> = ({
+  attempt, title, candidate, onClose
 }) => {
-  // Load Assessment Master
-  const assessmentMaster = ApiService.getAssessmentMaster().find(a => a.Assessment_ID === assessmentId) || {
-    Assessment_ID: assessmentId,
-    Assessment_Name: 'Standard Assessment',
-    Assessment_Type: 'APTITUDE' as const,
-    Duration_Minutes: 30,
-    Total_Questions: 30,
-    Total_Marks: 30,
-    Negative_Marking: false,
-    Assessment_Status: 'ACTIVE' as const,
-    Created_Date: new Date().toISOString(),
-    Created_By: 'ADM_001'
-  };
+  const [delivery, setDelivery] = useState<Delivery>('SENDING');
+  const [reason, setReason] = useState('');
 
-  // Server-Authoritative Attempt Record
-  const [attempt, setAttempt] = useState<AssessmentAttempt>(() => {
-    return ApiService.startAssessmentAttempt(
-      candidate.Candidate_ID,
-      assessmentId,
-      assessmentMaster.Duration_Minutes,
-      initialSetCode || 'SET_A'
-    );
-  });
-
-  const activeSet = attempt.Set_Code || initialSetCode || 'SET_A';
-  const questions: QuestionBankItem[] = ApiService.getQuestionBank(assessmentId, activeSet);
-
-  // Test State
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [passageFontSize, setPassageFontSize] = useState<'sm' | 'base' | 'lg'>('base');
-  const [responses, setResponses] = useState<Record<string, { selectedAnswer: 'A' | 'B' | 'C' | 'D' | ''; timeTakenSeconds: number }>>(() => {
-    const existing = ApiService.getResponsesForAttempt(attempt.Attempt_ID);
-    const map: Record<string, { selectedAnswer: 'A' | 'B' | 'C' | 'D' | ''; timeTakenSeconds: number }> = {};
-    existing.forEach(r => {
-      map[r.Question_ID] = { selectedAnswer: r.Selected_Answer, timeTakenSeconds: 0 };
-    });
-    return map;
-  });
-
-  const [markedForReview, setMarkedForReview] = useState<Record<string, boolean>>({});
-  const [showConfirmModal, setShowConfirmModal] = useState(false);
-  const [isSubmitted, setIsSubmitted] = useState(attempt.Attempt_Status === 'COMPLETED' || attempt.Attempt_Status === 'TIME_EXPIRED');
-  const [submissionResult, setSubmissionResult] = useState<any>(null);
-  const hasSubmittedRef = useRef<boolean>(attempt.Attempt_Status === 'COMPLETED' || attempt.Attempt_Status === 'TIME_EXPIRED');
-
-  // Anti-Cheating & Audit State
-  const [tabSwitchWarnings, setTabSwitchWarnings] = useState(0);
-  const tabSwitchWarningsRef = useRef<number>(0);
-  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
-  const [showSecurityWarning, setShowSecurityWarning] = useState<string | null>(null);
-
-  // Server-Derived Countdown Timer
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
-    const deadline = new Date(attempt.End_Timestamp_Deadline).getTime();
-    const now = new Date().getTime();
-    return Math.max(0, Math.floor((deadline - now) / 1000));
-  });
-
-  const currentQuestion = questions[currentIndex] || questions[0];
-
-  // Distinct Color Schemes & Metadata for the 3 Passages in Comprehension
-  const isComprehension = Boolean(currentQuestion?.Passage_Text || assessmentMaster.Assessment_Type === 'COMPREHENSION');
-  const passageIndex = currentIndex < 10 ? 1 : currentIndex < 20 ? 2 : 3;
-
-  const passageThemes = {
-    1: {
-      number: 1,
-      name: 'Passage 1',
-      range: 'Q1 – Q10',
-      label: 'Passage 1',
-      themeName: 'Blue Theme',
-      badge: 'bg-blue-600 text-white shadow-sm',
-      cardBorder: 'border-blue-400 ring-2 ring-blue-500/20 shadow-blue-50/50',
-      tagBadge: 'bg-blue-50 text-blue-900 border border-blue-300',
-      activeTab: 'bg-blue-600 text-white shadow-sm',
-      inactiveTab: 'bg-blue-50 text-blue-800 hover:bg-blue-100 border border-blue-200',
-      boxContainer: 'border-2 border-blue-300 bg-blue-50/40',
-      buttonBg: 'bg-white text-blue-950 border border-blue-200 hover:bg-blue-100',
-      ringColor: 'ring-blue-600'
-    },
-    2: {
-      number: 2,
-      name: 'Passage 2',
-      range: 'Q11 – Q20',
-      label: 'Passage 2',
-      themeName: 'Green Theme',
-      badge: 'bg-emerald-600 text-white shadow-sm',
-      cardBorder: 'border-emerald-400 ring-2 ring-emerald-500/20 shadow-emerald-50/50',
-      tagBadge: 'bg-emerald-50 text-emerald-900 border border-emerald-300',
-      activeTab: 'bg-emerald-600 text-white shadow-sm',
-      inactiveTab: 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200',
-      boxContainer: 'border-2 border-emerald-300 bg-emerald-50/40',
-      buttonBg: 'bg-white text-emerald-950 border border-emerald-200 hover:bg-emerald-100',
-      ringColor: 'ring-emerald-600'
-    },
-    3: {
-      number: 3,
-      name: 'Passage 3',
-      range: 'Q21 – Q30',
-      label: 'Passage 3',
-      themeName: 'Purple Theme',
-      badge: 'bg-purple-600 text-white shadow-sm',
-      cardBorder: 'border-purple-400 ring-2 ring-purple-500/20 shadow-purple-50/50',
-      tagBadge: 'bg-purple-50 text-purple-900 border border-purple-300',
-      activeTab: 'bg-purple-600 text-white shadow-sm',
-      inactiveTab: 'bg-purple-50 text-purple-800 hover:bg-purple-100 border border-purple-200',
-      boxContainer: 'border-2 border-purple-300 bg-purple-50/40',
-      buttonBg: 'bg-white text-purple-950 border border-purple-200 hover:bg-purple-100',
-      ringColor: 'ring-purple-600'
-    }
-  };
-  const currentTheme = passageThemes[passageIndex as 1 | 2 | 3] || passageThemes[1];
-
-  // ==========================================
-  // SERVER COUNTDOWN TIMER & AUTO-SUBMIT
-  // ==========================================
   useEffect(() => {
-    if (isSubmitted) return;
-
-    const timer = setInterval(() => {
-      const deadline = new Date(attempt.End_Timestamp_Deadline).getTime();
-      const now = new Date().getTime();
-      const diff = Math.max(0, Math.floor((deadline - now) / 1000));
-
-      setSecondsRemaining(diff);
-
-      if (diff <= 0) {
-        clearInterval(timer);
-        handleFinalSubmit('AUTO_TIME_EXPIRED');
-      }
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [attempt.End_Timestamp_Deadline, isSubmitted]);
-
-  // ==========================================
-  // ANTI-CHEATING SECURITY MONITORS
-  // ==========================================
-  useEffect(() => {
-    if (isSubmitted) return;
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        setTabSwitchWarnings(prev => {
-          const newCount = prev + 1;
-          tabSwitchWarningsRef.current = newCount;
-          ApiService.logAudit(
-            candidate.Candidate_ID,
-            'CANDIDATE',
-            'TAB_VISIBILITY_LOSS',
-            'ATTEMPT',
-            attempt.Attempt_ID,
-            `Tab switch detected. Warning count: ${newCount}`
-          );
-          setShowSecurityWarning(`You left the assessment tab. This has been recorded (${newCount}).`);
-          setTimeout(() => setShowSecurityWarning(null), 5000);
-          return newCount;
-        });
-      }
+    let isOpen = true;
+    const update = (refusal?: string) => {
+      if (!isOpen) return;
+      if (refusal) {
+        setReason(refusal);
+        setDelivery('REFUSED');
+      } else setDelivery(ApiService.getWaitingCount() > 0 ? 'WAITING' : 'SENT');
     };
-
-    const handleFullscreenChange = () => {
-      const isFull = Boolean(document.fullscreenElement);
-      setIsFullscreen(isFull);
-      if (!isFull) {
-        setShowSecurityWarning('Please return to full screen to continue the assessment.');
-        setTimeout(() => setShowSecurityWarning(null), 4000);
-      }
+    const refused = (event: Event) => {
+      const problem = (event as CustomEvent<SyncProblem>).detail;
+      if (problem.action === 'submitAssessment' && problem.attemptId === attempt.Attempt_ID) update(problem.message);
     };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (['c', 'v', 'x', 'u', 's', 'p', 'a'].includes(e.key.toLowerCase()))) {
-        e.preventDefault();
-        setShowSecurityWarning('Copying, pasting, printing and selecting text are disabled during the assessment.');
-        setTimeout(() => setShowSecurityWarning(null), 3000);
-      }
-      if (e.key === 'PrintScreen') {
-        e.preventDefault();
-        setShowSecurityWarning('Screen capture is not permitted during the assessment.');
-        setTimeout(() => setShowSecurityWarning(null), 3000);
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    window.addEventListener('keydown', handleKeyDown);
-
+    window.addEventListener(SYNC_REFUSED_EVENT, refused);
+    // The refusal event may have fired before this screen opened, so the reply is checked too.
+    void Promise.resolve(ApiService.getSubmissionReply(attempt.Attempt_ID)).then(reply =>
+      update(reply && !reply.success && ApiService.getWaitingCount() === 0 ? reply.message || 'The submission was not accepted.' : undefined));
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      window.removeEventListener('keydown', handleKeyDown);
+      isOpen = false;
+      window.removeEventListener(SYNC_REFUSED_EVENT, refused);
     };
-  }, [attempt.Attempt_ID, candidate.Candidate_ID, isSubmitted]);
+  }, [attempt.Attempt_ID]);
 
-  // Request Fullscreen helper
-  const handleRequestFullscreen = () => {
+  useEffect(() => {
+    if (delivery === 'SENT' && attempt.Attempt_Status === 'COMPLETED') {
+      void confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 }, disableForReducedMotion: true });
+    }
+  }, [delivery, attempt.Attempt_Status]);
+
+  useEffect(() => {
+    if (delivery !== 'WAITING') return;
+    const retry = async () => {
+      await ApiService.flushSyncQueue();
+      if (ApiService.getWaitingCount() === 0) setDelivery(current => (current === 'WAITING' ? 'SENT' : current));
+    };
+    const timer = setInterval(() => void retry(), 15_000);
+    window.addEventListener('online', retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', retry);
+    };
+  }, [delivery]);
+
+  useEffect(() => {
+    if (delivery === 'SENT' || delivery === 'REFUSED') return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [delivery]);
+
+  const text = {
+    SENDING: ['Sending your answers…', 'Please keep this page open for a moment.'],
+    SENT: ['Your answers have been received', 'They can no longer be changed.'],
+    WAITING: ['Your answers are saved on this computer, but not sent yet', 'There is a problem with the connection. Keep this page open. The answers are sent as soon as the connection is back.'],
+    REFUSED: ['Your answers were not accepted', `${reason} Please tell your assessment coordinator before you leave.`]
+  }[delivery];
+
+  return (
+    <div className="max-w-2xl mx-auto bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-5">
+      {delivery === 'WAITING' ? <CloudOff className="w-10 h-10 text-amber-600 mx-auto" />
+        : delivery === 'REFUSED' ? <AlertTriangle className="w-10 h-10 text-rose-700 mx-auto" />
+        : delivery === 'SENDING' ? <Clock className="w-10 h-10 text-slate-500 mx-auto" />
+        : <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />}
+      <div>
+        <h1 className="text-xl font-black text-slate-900">{title}</h1>
+        <p className="text-sm text-slate-600 mt-1">{candidate.Full_Name}, {formatSetLabel(attempt.Set_Code)}, {attempt.Answered_Questions} of {attempt.Total_Questions} answered</p>
+        {attempt.Attempt_Status === 'TIME_EXPIRED' && <p className="text-sm text-slate-600">Submitted automatically because the time ended.</p>}
+      </div>
+      <div role="status">
+        <p className="font-bold text-slate-900">{text[0]}</p>
+        <p className="text-sm text-slate-700">{text[1]}</p>
+      </div>
+      <button type="button" onClick={onClose} className="px-5 py-3 bg-blue-800 hover:bg-blue-900 text-white rounded-xl text-sm font-bold inline-flex items-center gap-2">
+        Return to my assessments<ArrowRight className="w-4 h-4" />
+      </button>
+    </div>
+  );
+};
+
+export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = ({ candidate, attempt: storedAttempt, onSync, onClose }) => {
+  // The last known attempt keeps the screen stable while the stored one is replaced.
+  const lastAttempt = useRef(storedAttempt);
+  if (storedAttempt) lastAttempt.current = storedAttempt;
+  const attempt = lastAttempt.current as AssessmentAttempt;
+  const attemptId = attempt.Attempt_ID;
+  const assessment = ApiService.getAssessmentMaster().find(a => a.Assessment_ID === attempt.Assessment_ID);
+  const title = assessment?.Assessment_Name || 'Assessment';
+
+  // Fixed at the start, so a change in the question bank cannot move questions during the test.
+  const questions = useMemo(
+    () => ApiService.getTestQuestions(attempt.Assessment_ID, attempt.Set_Code || 'SET_A'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [attemptId]
+  );
+  const startView = useMemo(() => ApiService.getTestView(attemptId), [attemptId]);
+
+  const [index, setIndex] = useState(() => Math.min(startView.index, Math.max(0, questions.length - 1)));
+  const [marked, setMarked] = useState<string[]>(startView.marked);
+  const [warnings, setWarnings] = useState(startView.warnings);
+  const warningCount = useRef(startView.warnings);
+  const [answers, setAnswers] = useState<Record<string, OptionKey | ''>>(() =>
+    Object.fromEntries(ApiService.getResponsesForAttempt(attemptId).map(r => [r.Question_ID, r.Selected_Answer])));
+  const [submitted, setSubmitted] = useState<AssessmentAttempt | null>(isFinished(attempt) ? attempt : null);
+  const hasSubmitted = useRef(isFinished(attempt));
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [timeNotice, setTimeNotice] = useState('');
+  const [textSize, setTextSize] = useState<'text-sm' | 'text-base' | 'text-lg'>('text-base');
+  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+  const [waiting, setWaiting] = useState(0);
+
+  const readSeconds = useCallback(
+    () => Math.max(0, Math.ceil((new Date(attempt.End_Timestamp_Deadline).getTime() - serverNow()) / 1000)),
+    [attempt.End_Timestamp_Deadline]
+  );
+  const [secondsLeft, setSecondsLeft] = useState(readSeconds);
+
+  const question = questions[index];
+  const isRunning = !submitted && Boolean(question);
+
+  /** Questions with the same passage, in the order of the test. */
+  const passages = useMemo(() => {
+    const groups: { key: string; from: number; to: number }[] = [];
+    questions.forEach((q, i) => {
+      if (!q.Passage_Text && !q.Passage_ID) return;
+      const key = q.Passage_ID || q.Passage_Text!;
+      const last = groups[groups.length - 1];
+      if (last?.key === key && last.to === i - 1) last.to = i;
+      else groups.push({ key, from: i, to: i });
+    });
+    return groups;
+  }, [questions]);
+  const passageIndex = passages.findIndex(p => index >= p.from && index <= p.to);
+  const passageText = question?.Passage_Text ||
+    (question?.Passage_ID && questions.find(q => q.Passage_ID === question.Passage_ID && q.Passage_Text)?.Passage_Text) || '';
+  const theme = THEMES[Math.max(0, passageIndex) % THEMES.length];
+
+  const answeredCount = questions.filter(q => answers[q.Question_ID]).length;
+  const unanswered = questions.map((q, i) => (answers[q.Question_ID] ? 0 : i + 1)).filter(Boolean);
+
+  // ---- Submission ----
+  const submit = useCallback((type: 'MANUAL' | 'AUTO_TIME_EXPIRED') => {
+    if (hasSubmitted.current) return;
+    hasSubmitted.current = true;
+    setIsConfirming(false);
     try {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen();
-      }
-    } catch (e) {}
-  };
+      const { attempt: result } = ApiService.submitAssessmentAttempt(attemptId, type, { tabSwitchWarnings: warningCount.current });
+      setSubmitted(result);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch {
+      hasSubmitted.current = false;
+      onClose('This attempt is no longer open. Please tell your assessment coordinator if you did not expect this.');
+    }
+  }, [attemptId, onClose]);
 
-  // ==========================================
-  // RESPONSE SELECTION & AUTOSAVE
-  // ==========================================
-  const handleSelectOption = (optKey: 'A' | 'B' | 'C' | 'D') => {
-    if (isSubmitted) return;
+  // ---- Changes from the coordinator ----
+  useEffect(() => {
+    if (hasSubmitted.current) return;
+    if (!storedAttempt || storedAttempt.Attempt_Status === 'SCHEDULED') {
+      onClose('Your assessment coordinator reset this assessment. You can start it again when it is available.');
+    } else if (isFinished(storedAttempt)) {
+      hasSubmitted.current = true;
+      setSubmitted(storedAttempt);
+    }
+  }, [storedAttempt, onClose]);
 
-    const updated = {
-      ...responses,
-      [currentQuestion.Question_ID]: {
-        selectedAnswer: optKey,
-        timeTakenSeconds: (responses[currentQuestion.Question_ID]?.timeTakenSeconds || 0) + 1
-      }
+  useEffect(() => {
+    const refused = (event: Event) => {
+      const problem = (event as CustomEvent<SyncProblem>).detail;
+      if (problem.attemptId !== attemptId || hasSubmitted.current) return;
+      if (problem.action === 'startAssessment') {
+        ApiService.discardAttempt(attemptId);
+        onClose(problem.message);
+      } else onSync();
     };
-    setResponses(updated);
+    window.addEventListener(SYNC_REFUSED_EVENT, refused);
+    return () => window.removeEventListener(SYNC_REFUSED_EVENT, refused);
+  }, [attemptId, onClose, onSync]);
 
-    // Synchronize response to Google Apps Script / local database immediately
+  // ---- Time ----
+  const previousSeconds = useRef(Infinity);
+  useEffect(() => {
+    if (!isRunning) return;
+    const tick = () => {
+      const left = readSeconds();
+      const before = previousSeconds.current;
+      previousSeconds.current = left;
+      setSecondsLeft(left);
+      setWaiting(ApiService.getWaitingCount());
+      const passed = TIME_WARNINGS.filter(limit => before !== Infinity && before > limit && left <= limit).pop();
+      if (passed) setTimeNotice(`${passed / 60} ${passed === 60 ? 'minute' : 'minutes'} left`);
+      else if (left > before + 30) setTimeNotice('Your coordinator gave you more time');
+      // A last look for extra time before the test submits itself.
+      if (before > 45 && left <= 45) onSync();
+      if (left <= 0) submit('AUTO_TIME_EXPIRED');
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [isRunning, readSeconds, submit, onSync]);
+
+  useEffect(() => {
+    if (!timeNotice) return;
+    const timer = setTimeout(() => setTimeNotice(''), 8000);
+    return () => clearTimeout(timer);
+  }, [timeNotice]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (isRunning) ApiService.saveTestView(attemptId, { index, marked, warnings });
+  }, [attemptId, index, marked, warnings, isRunning]);
+
+  // ---- Leaving the page and blocked actions ----
+  useEffect(() => {
+    if (!isRunning) return;
+    const visibility = () => {
+      if (!document.hidden) return;
+      void ApiService.sendAnswers(attemptId);
+      warningCount.current += 1;
+      setWarnings(warningCount.current);
+      setNotice(`You left the assessment tab. This has been recorded (${warningCount.current}).`);
+      ApiService.logAudit(candidate.Candidate_ID, 'CANDIDATE', 'TAB_VISIBILITY_LOSS', 'ATTEMPT', attemptId, `Tab switch detected. Warning count: ${warningCount.current}`);
+    };
+    const fullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      if (!document.fullscreenElement && !hasSubmitted.current) setNotice('Please return to full screen to continue the assessment.');
+    };
+    const leave = () => void ApiService.sendAnswers(attemptId);
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('fullscreenchange', fullscreen);
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('fullscreenchange', fullscreen);
+      window.removeEventListener('pagehide', leave);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [attemptId, candidate.Candidate_ID, isRunning]);
+
+  const order = useMemo(() => (question ? optionOrder(attemptId, question) : []), [attemptId, question]);
+
+  const choose = (answer: OptionKey | '') => {
+    if (!isRunning) return;
+    setAnswers(current => ({ ...current, [question.Question_ID]: answer }));
     ApiService.saveResponse({
-      attemptId: attempt.Attempt_ID,
-      candidateId: candidate.Candidate_ID,
-      assessmentId,
-      questionId: currentQuestion.Question_ID,
-      selectedAnswer: optKey
+      attemptId, candidateId: candidate.Candidate_ID, assessmentId: attempt.Assessment_ID, questionId: question.Question_ID, selectedAnswer: answer
     });
   };
+  const toggleMark = () => setMarked(list =>
+    (list.includes(question.Question_ID) ? list.filter(id => id !== question.Question_ID) : [...list, question.Question_ID]));
+  const goTo = (target: number) => setIndex(Math.min(questions.length - 1, Math.max(0, target)));
 
-  const handleToggleMarkReview = () => {
-    setMarkedForReview(prev => ({
-      ...prev,
-      [currentQuestion.Question_ID]: !prev[currentQuestion.Question_ID]
-    }));
-  };
+  useEffect(() => {
+    if (!isRunning) return;
+    const keyDown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && ['c', 'v', 'x', 'u', 's', 'p', 'a'].includes(key)) {
+        event.preventDefault();
+        setNotice('Copying, pasting, printing and selecting text are disabled during the assessment.');
+        return;
+      }
+      if (event.key === 'PrintScreen') {
+        event.preventDefault();
+        setNotice('Screen capture is not permitted during the assessment.');
+        return;
+      }
+      if (isConfirming) {
+        if (event.key === 'Escape') setIsConfirming(false);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      const position = '1234'.includes(key) ? '1234'.indexOf(key) : 'abcd'.indexOf(key);
+      if (key.length === 1 && position >= 0) choose(order[position]);
+      else if (event.key === 'ArrowRight') goTo(index + 1);
+      else if (event.key === 'ArrowLeft') goTo(index - 1);
+      else if (key === 'm') toggleMark();
+    };
+    window.addEventListener('keydown', keyDown);
+    return () => window.removeEventListener('keydown', keyDown);
+  });
 
-  // ==========================================
-  // SUBMISSION LOGIC
-  // ==========================================
-  const handleFinalSubmit = (submissionType: 'MANUAL' | 'AUTO_TIME_EXPIRED' = 'MANUAL') => {
-    if (hasSubmittedRef.current) return;
-    hasSubmittedRef.current = true;
-    setShowConfirmModal(false);
-    setIsSubmitted(true);
+  if (submitted) return <SubmittedScreen attempt={submitted} title={title} candidate={candidate} onClose={() => onClose()} />;
 
-    try {
-      const res = ApiService.submitAssessmentAttempt(attempt.Attempt_ID, submissionType, {
-        tabSwitchWarnings: tabSwitchWarningsRef.current
-      });
-      setAttempt(res.attempt);
-      setSubmissionResult(res.calculation);
-
-      try {
-        confetti({
-          particleCount: 80,
-          spread: 70,
-          origin: { y: 0.6 }
-        });
-      } catch (e) {}
-    } catch (err: any) {
-      console.error('Submission error:', err);
-    }
-  };
-
-  // Format Timer String MM:SS
-  const formatTime = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const answeredCount = Object.values(responses).filter(r => r.selectedAnswer).length;
-  const reviewCount = Object.values(markedForReview).filter(Boolean).length;
-  const unansweredCount = questions.length - answeredCount;
-
-  // ==========================================
-  // VIEW: SUBMITTED SUMMARY SCREEN
-  // ==========================================
-  if (isSubmitted) {
+  if (!question) {
     return (
-      <div className="max-w-3xl mx-auto space-y-6">
-        <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-sm text-center space-y-6">
-          <div className="w-16 h-16 rounded-3xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200 shadow-sm">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Assessment submitted
-            </span>
-            <h1 className="text-2xl font-black text-slate-900 mt-2">
-              {assessmentMaster.Assessment_Name}
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              Candidate: <span className="font-semibold text-slate-800">{candidate.Full_Name}</span> • Paper:{' '}
-              <span className="font-bold text-blue-900">
-                {formatSetLabel(activeSet)}
-              </span>
-            </p>
-          </div>
-
-          <div className="p-4 bg-blue-50/50 rounded-2xl border border-blue-200 text-sm text-slate-700 leading-relaxed max-w-lg mx-auto">
-            <span className="font-bold text-blue-950">Submission confirmed.</span> Your answers have been saved and can no longer be changed.
-          </div>
-
-          <div className="pt-2">
-            <button
-              onClick={onFinish}
-              className="px-6 py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md transition-all inline-flex items-center gap-2"
-            >
-              <span>Return to my assessments</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
+      <div role="alert" className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
+        <p className="font-bold text-slate-900">The questions of this assessment could not be loaded.</p>
+        <p className="text-sm text-slate-700">Please tell your assessment coordinator. The time is running.</p>
+        <button type="button" onClick={() => onClose()} className="px-5 py-3 bg-blue-800 text-white rounded-xl text-sm font-bold">Back</button>
       </div>
     );
   }
 
-  // ==========================================
-  // VIEW: ACTIVE ASSESSMENT STATION
-  // ==========================================
-  return (
-    <div
-      onContextMenu={e => e.preventDefault()}
-      className="max-w-6xl mx-auto space-y-4 select-none"
-    >
-      {/* Top Banner: Candidate Info, Assessment Name & Countdown Timer */}
-      <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between flex-wrap gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 flex-shrink-0 rounded-2xl bg-blue-900 text-white flex items-center justify-center font-bold shadow-sm">
-            {currentIndex + 1}
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-black text-slate-900">{assessmentMaster.Assessment_Name}</h2>
-              <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-900 border border-blue-200">
-                {formatSetLabel(activeSet)}
-              </span>
-              {isComprehension && (
-                <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${currentTheme.badge}`}>
-                  {currentTheme.name}
-                </span>
-              )}
+  const isMarked = marked.includes(question.Question_ID);
+  const numberButton = (i: number) => {
+    const q = questions[i];
+    const isAnswered = Boolean(answers[q.Question_ID]);
+    const hasMark = marked.includes(q.Question_ID);
+    return (
+      <button
+        key={q.Question_ID}
+        type="button"
+        onClick={() => goTo(i)}
+        aria-current={i === index ? 'step' : undefined}
+        aria-label={`Question ${i + 1}, ${isAnswered ? 'answered' : 'not answered'}${hasMark ? ', marked for review' : ''}`}
+        className={`relative h-10 rounded-lg text-sm font-bold border ${isAnswered ? 'bg-emerald-700 border-emerald-700 text-white' : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'} ${i === index ? 'ring-2 ring-blue-800 ring-offset-2' : ''}`}
+      >
+        {i + 1}
+        {hasMark && <span aria-hidden="true" className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-purple-600 border-2 border-white" />}
+      </button>
+    );
+  };
+
+  const navigator = (
+    <section aria-label="Question navigator" className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
+        <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-emerald-700" />Answered ({answeredCount})</span>
+        <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded border border-slate-400" />Not answered ({unanswered.length})</span>
+        <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-purple-600" />Marked ({marked.length})</span>
+      </div>
+      {passages.length > 0
+        ? passages.map((p, n) => (
+            <div key={p.from}>
+              <p className="text-xs font-bold text-slate-700 mb-2">Passage {n + 1}</p>
+              <div className="grid grid-cols-5 sm:grid-cols-10 lg:grid-cols-5 xl:grid-cols-10 gap-2">{questions.slice(p.from, p.to + 1).map((_, i) => numberButton(p.from + i))}</div>
             </div>
-            <p className="text-[11px] text-slate-500">
-              {candidate.Full_Name}
-            </p>
-          </div>
+          ))
+        : <div className="grid grid-cols-5 sm:grid-cols-10 lg:grid-cols-5 gap-2">{questions.map((_, i) => numberButton(i))}</div>}
+      <button type="button" onClick={() => setIsConfirming(true)} className="w-full py-3 bg-blue-800 hover:bg-blue-900 text-white rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2">
+        <Send className="w-4 h-4" />Submit assessment
+      </button>
+      <p className="hidden lg:block text-xs text-slate-600">Keyboard: 1 to 4 choose an option, the arrow keys change the question, M marks it for review.</p>
+    </section>
+  );
+
+  return (
+    <div onContextMenu={event => event.preventDefault()} className="max-w-6xl mx-auto space-y-4 select-none">
+      <div className="sticky top-[var(--header-height,64px)] z-20 bg-white px-4 py-3 rounded-2xl border border-slate-200 shadow-sm flex items-center gap-3">
+        <div className="min-w-0 mr-auto">
+          <h1 className="text-sm font-black text-slate-900 truncate">{title}</h1>
+          <p className="text-xs text-slate-600">{formatSetLabel(attempt.Set_Code)}, {answeredCount} of {questions.length} answered</p>
         </div>
-
-        {/* Security Alert if Active */}
-        {showSecurityWarning && (
-          <div className="px-3 py-1.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-semibold flex items-center gap-1.5 animate-pulse">
-            <ShieldAlert className="w-4 h-4 text-rose-600 flex-shrink-0" />
-            <span>{showSecurityWarning}</span>
-          </div>
+        {!isFullscreen && (
+          <button type="button" aria-label="Enter full screen" title="Enter full screen" onClick={() => void document.documentElement.requestFullscreen?.().catch(() => {})} className="p-2.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200">
+            <Maximize2 className="w-4 h-4" />
+          </button>
         )}
-
-        {/* Timer & Fullscreen Controls */}
-        <div className="flex items-center gap-3">
-          {!isFullscreen && (
-            <button
-              onClick={handleRequestFullscreen}
-              className="p-2 text-slate-500 hover:text-blue-900 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
-              title="Enter full screen"
-              aria-label="Enter full screen"
-            >
-              <Maximize2 className="w-4 h-4" />
-            </button>
-          )}
-
-          <div className={`px-4 py-2 rounded-2xl font-mono text-sm font-extrabold flex items-center gap-2 border shadow-sm ${
-            secondsRemaining < 300
-              ? 'bg-rose-50 text-rose-800 border-rose-300 animate-pulse'
-              : 'bg-slate-900 text-white border-slate-900'
-          }`}>
-            <Clock className="w-4 h-4" />
-            <span>{formatTime(secondsRemaining)}</span>
-          </div>
+        <div role="timer" aria-label="Time left" className={`px-3 py-2 rounded-xl tabular-nums text-base font-black inline-flex items-center gap-2 ${secondsLeft < 300 ? 'bg-rose-100 text-rose-900' : 'bg-slate-900 text-white'}`}>
+          <Clock className="w-4 h-4" />{formatTime(secondsLeft)}
         </div>
       </div>
 
-      {/* Main Workspace Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        
-        {/* COMPREHENSION PASSAGE PANE (WHEN PASSAGE IS PRESENT - CAT / GMAT / BANK PO SPLIT VIEW) */}
-        {currentQuestion?.Passage_Text && (
-          <div className={`lg:col-span-6 flex flex-col bg-white p-6 rounded-3xl border-2 transition-all shadow-sm max-h-[720px] ${currentTheme.cardBorder}`}>
-            
-            {/* Quick Switcher Tabs between the 3 Passages */}
-            <div className="grid grid-cols-3 gap-2 pb-3 mb-3 border-b border-slate-100">
-              <button
-                type="button"
-                onClick={() => setCurrentIndex(0)}
-                className={`py-1.5 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
-                  passageIndex === 1
-                    ? 'bg-blue-600 text-white shadow-sm ring-2 ring-blue-500/20'
-                    : 'bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100'
-                }`}
-              >
-                <span>Passage 1 (Q1–10)</span>
-              </button>
+      <div aria-live="polite" className="space-y-2 empty:hidden">
+        {timeNotice && <p className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-sm font-bold text-amber-900">{timeNotice}</p>}
+        {notice && <p className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-sm font-bold text-rose-900 flex gap-2"><ShieldAlert className="w-4 h-4 mt-0.5 flex-shrink-0" />{notice}</p>}
+        {waiting > 0 && <p className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900 flex gap-2"><CloudOff className="w-4 h-4 mt-0.5 flex-shrink-0" />No connection at the moment. Your answers are saved on this computer. You can continue.</p>}
+      </div>
 
-              <button
-                type="button"
-                onClick={() => setCurrentIndex(10)}
-                className={`py-1.5 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
-                  passageIndex === 2
-                    ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-500/20'
-                    : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
-                }`}
-              >
-                <span>Passage 2 (Q11–20)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentIndex(20)}
-                className={`py-1.5 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
-                  passageIndex === 3
-                    ? 'bg-purple-600 text-white shadow-sm ring-2 ring-purple-500/20'
-                    : 'bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100'
-                }`}
-              >
-                <span>Passage 3 (Q21–30)</span>
-              </button>
-            </div>
-
-            {/* Header with Title & Font Controls */}
-            <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <span className={`text-[11px] font-black uppercase px-2.5 py-1 rounded-lg ${currentTheme.badge}`}>
-                  {currentTheme.name}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-600">Text size</span>
-                <div className="flex items-center bg-slate-100 rounded-lg p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setPassageFontSize('sm')}
-                    className={`px-2 py-0.5 text-[10px] font-bold rounded ${passageFontSize === 'sm' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}`}
-                  >
-                    A-
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPassageFontSize('base')}
-                    className={`px-2 py-0.5 text-[10px] font-bold rounded ${passageFontSize === 'base' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}`}
-                  >
-                    A
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPassageFontSize('lg')}
-                    className={`px-2 py-0.5 text-[10px] font-bold rounded ${passageFontSize === 'lg' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}`}
-                  >
-                    A+
-                  </button>
-                </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {passageText && (
+          <section aria-label="Reading passage" className={`lg:col-span-6 flex flex-col bg-white p-5 rounded-2xl border-2 max-h-[45vh] lg:max-h-[calc(100vh-190px)] lg:sticky lg:top-[calc(var(--header-height,64px)+76px)] ${theme.border}`}>
+            <div className="flex flex-wrap items-center gap-2 pb-3 mb-3 border-b border-slate-200">
+              {passages.map((p, n) => (
+                <button key={p.from} type="button" aria-current={n === passageIndex ? 'true' : undefined} onClick={() => goTo(p.from)} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${n === passageIndex ? theme.badge : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                  Passage {n + 1} ({p.from + 1}–{p.to + 1})
+                </button>
+              ))}
+              <div role="group" aria-label="Text size" className="ml-auto flex bg-slate-100 rounded-lg p-0.5">
+                {([['text-sm', 'A-', 'Small'], ['text-base', 'A', 'Normal'], ['text-lg', 'A+', 'Large']] as const).map(([size, text, name]) => (
+                  <button key={size} type="button" aria-label={name} aria-pressed={textSize === size} onClick={() => setTextSize(size)} className={`px-2.5 py-1 text-xs font-bold rounded ${textSize === size ? 'bg-white shadow text-slate-900' : 'text-slate-600'}`}>{text}</button>
+                ))}
               </div>
             </div>
-
-            <div className={`overflow-y-auto pr-3 leading-relaxed text-slate-800 font-sans space-y-3 whitespace-pre-line ${
-              passageFontSize === 'sm' ? 'text-xs' : passageFontSize === 'base' ? 'text-sm' : 'text-base'
-            }`}>
-              {currentQuestion.Passage_Text}
-            </div>
-          </div>
+            {/* The key puts a new passage back to its beginning. */}
+            <div key={passages[passageIndex]?.key || question.Question_ID} tabIndex={0} className={`overflow-y-auto pr-3 leading-relaxed text-slate-900 whitespace-pre-line ${textSize}`}>{passageText}</div>
+          </section>
         )}
 
-        {/* QUESTION CONTAINER */}
-        <div className={`space-y-4 ${
-          currentQuestion?.Passage_Text ? 'lg:col-span-6' : 'lg:col-span-8'
-        }`}>
-          
-          {/* WORKPLACE SCENARIO (ONLY FOR ASSESSMENT 3 SJT) */}
-          {(!currentQuestion?.Passage_Text && currentQuestion?.Situation_Text) && (
-            <div className="bg-slate-50/80 p-5 rounded-3xl border border-slate-200 shadow-sm max-h-72 overflow-y-auto space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-blue-900 uppercase tracking-wider">
-                <BookOpen className="w-4 h-4" />
-                <span>Workplace scenario</span>
-              </div>
-              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line font-sans">
-                {currentQuestion.Situation_Text}
-              </p>
-            </div>
+        <div className={`space-y-4 ${passageText ? 'lg:col-span-6' : 'lg:col-span-8'}`}>
+          {question.Situation_Text && !passageText && (
+            <section className="bg-slate-50 p-5 rounded-2xl border border-slate-200 max-h-72 overflow-y-auto">
+              <h2 className="flex items-center gap-2 text-sm font-bold text-blue-900"><BookOpen className="w-4 h-4" />Situation</h2>
+              <p className="mt-2 text-sm text-slate-800 leading-relaxed whitespace-pre-line">{question.Situation_Text}</p>
+            </section>
           )}
 
-          {/* QUESTION CARD */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-6">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                {currentQuestion?.Passage_Text && (
-                  <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${currentTheme.badge}`}>
-                    Passage {passageIndex} ({currentTheme.range})
-                  </span>
-                )}
-                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                  Question {currentIndex + 1} of {questions.length} • {currentQuestion?.Section_Name}
-                </span>
-              </div>
-              <button
-                onClick={handleToggleMarkReview}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold transition-all ${
-                  markedForReview[currentQuestion?.Question_ID]
-                    ? 'bg-purple-100 text-purple-800 border border-purple-300'
-                    : 'text-slate-500 hover:bg-slate-100'
-                }`}
-              >
-                <Bookmark className="w-3.5 h-3.5" />
-                <span>{markedForReview[currentQuestion?.Question_ID] ? 'Marked for review' : 'Mark for review'}</span>
+          <section className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-sm text-slate-600">Question <b className="text-slate-900">{index + 1}</b> of {questions.length}<span className="block text-xs">{question.Section_Name}</span></p>
+              <button type="button" aria-pressed={isMarked} onClick={toggleMark} className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border whitespace-nowrap ${isMarked ? 'bg-purple-100 text-purple-900 border-purple-300' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
+                <Bookmark className="w-4 h-4" />{isMarked ? 'Marked for review' : 'Mark for review'}
               </button>
             </div>
-
-            {/* Question Text */}
-            <p className="text-base font-bold text-slate-900 leading-relaxed">
-              {currentQuestion?.Question_Text}
-            </p>
-
-            {/* Answer Options */}
-            <div className="space-y-3">
-              {[
-                { key: 'A', text: currentQuestion?.Option_A },
-                { key: 'B', text: currentQuestion?.Option_B },
-                { key: 'C', text: currentQuestion?.Option_C },
-                { key: 'D', text: currentQuestion?.Option_D }
-              ].map(opt => {
-                const isSelected = responses[currentQuestion?.Question_ID]?.selectedAnswer === opt.key;
+            <h2 id="question-text" className="text-base font-bold text-slate-900 leading-relaxed whitespace-pre-line">{question.Question_Text}</h2>
+            <div role="group" aria-labelledby="question-text" className="space-y-3">
+              {order.map((key, position) => {
+                const isChosen = answers[question.Question_ID] === key;
                 return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => handleSelectOption(opt.key as any)}
-                    className={`w-full text-left p-4 rounded-2xl border text-sm font-medium transition-all flex items-start gap-3 ${
-                      isSelected
-                        ? 'border-blue-900 bg-blue-50/50 text-blue-950 font-bold shadow-sm'
-                        : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
-                    }`}
-                  >
-                    <span className={`w-6 h-6 rounded-xl flex items-center justify-center font-bold text-xs flex-shrink-0 ${
-                      isSelected ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}>
-                      {opt.key}
-                    </span>
-                    <span className="mt-0.5 leading-normal">{opt.text}</span>
+                  <button key={key} type="button" aria-pressed={isChosen} onClick={() => choose(key)} className={`w-full text-left p-4 rounded-xl border-2 text-sm flex items-start gap-3 ${isChosen ? 'border-blue-800 bg-blue-50 text-blue-950 font-bold' : 'border-slate-200 text-slate-800 hover:border-slate-400'}`}>
+                    <span className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs flex-shrink-0 ${isChosen ? 'bg-blue-800 text-white' : 'bg-slate-100 text-slate-700'}`}>{'ABCD'[position]}</span>
+                    <span className="mt-0.5">{question[`Option_${key}`]}</span>
                   </button>
                 );
               })}
             </div>
-
-            {/* Navigation Buttons Row */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={currentIndex === 0}
-                onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
-                className={`px-4 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors ${
-                  currentIndex === 0
-                    ? 'text-slate-300 cursor-not-allowed'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-
-              {responses[currentQuestion?.Question_ID]?.selectedAnswer ? (
-                <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Answer saved</span>
-                </span>
-              ) : (
-                <span className="text-xs text-slate-600 font-semibold">Not answered</span>
-              )}
-
-              {currentIndex < questions.length - 1 ? (
-                <button
-                  type="button"
-                  onClick={() => setCurrentIndex(prev => Math.min(questions.length - 1, prev + 1))}
-                  className="px-5 py-2 text-xs font-bold bg-blue-900 hover:bg-blue-800 text-white rounded-xl shadow-sm flex items-center gap-1.5"
-                >
-                  <span>Next</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmModal(true)}
-                  className="px-5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-sm flex items-center gap-1.5"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Submit assessment</span>
-                </button>
-              )}
+            <div className="flex items-center justify-between gap-2 pt-4 border-t border-slate-200">
+              <button type="button" disabled={index === 0} onClick={() => goTo(index - 1)} className="px-3 py-2.5 text-sm font-bold rounded-xl inline-flex items-center gap-1.5 text-slate-800 hover:bg-slate-100 disabled:text-slate-400"><ArrowLeft className="w-4 h-4" />Previous</button>
+              {answers[question.Question_ID]
+                ? <button type="button" onClick={() => choose('')} className="px-3 py-2.5 text-sm font-bold text-slate-700 underline underline-offset-4">Clear answer</button>
+                : <span className="text-sm text-slate-600">Not answered</span>}
+              {index < questions.length - 1
+                ? <button type="button" onClick={() => goTo(index + 1)} className="px-5 py-2.5 text-sm font-bold bg-blue-800 hover:bg-blue-900 text-white rounded-xl inline-flex items-center gap-1.5">Next<ArrowRight className="w-4 h-4" /></button>
+                : <button type="button" onClick={() => setIsConfirming(true)} className="px-5 py-2.5 text-sm font-bold bg-blue-800 hover:bg-blue-900 text-white rounded-xl inline-flex items-center gap-1.5"><Send className="w-4 h-4" />Submit</button>}
             </div>
-          </div>
-
-          {/* COLOR-DIFFERENTIATED ACCESSIBLE QUESTION PALETTE (FOR COMPREHENSION: 3 PASSAGE CLUSTERS) */}
-          {currentQuestion?.Passage_Text && (
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div>
-                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                    Question navigator
-                  </h4>
-                  <p className="text-[11px] text-slate-500">
-                    Select a question number to go to it. Colours show the passage each question belongs to.
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 text-[10px] text-slate-600 font-bold">
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Answered ({answeredCount})</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-purple-500" /> Review ({reviewCount})</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-slate-200" /> Unanswered ({unansweredCount})</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* Passage 1 Cluster: Q1 - Q10 (Blue Theme) */}
-                <div className="p-3 rounded-2xl border-2 border-blue-300 bg-blue-50/40 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-600 text-white">
-                      Passage 1 (Q1 – 10)
-                    </span>
-                    <span className="text-[10px] font-bold text-blue-900">
-                      {questions.slice(0, 10).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {questions.slice(0, 10).map((q, i) => {
-                      const idx = i;
-                      const isAns = Boolean(responses[q.Question_ID]?.selectedAnswer);
-                      const isMarked = Boolean(markedForReview[q.Question_ID]);
-                      const isCurr = idx === currentIndex;
-
-                      let btnStyle = 'bg-white text-blue-950 border border-blue-200 hover:bg-blue-100';
-                      if (isMarked) {
-                        btnStyle = 'bg-purple-600 text-white font-extrabold shadow-sm';
-                      } else if (isAns) {
-                        btnStyle = 'bg-blue-600 text-white font-extrabold shadow-sm';
-                      }
-
-                      return (
-                        <button
-                          key={q.Question_ID}
-                          type="button"
-                          onClick={() => setCurrentIndex(idx)}
-                          className={`h-7 rounded-lg text-xs font-bold transition-all ${btnStyle} ${
-                            isCurr ? 'ring-2 ring-blue-900 ring-offset-1 scale-105 font-black shadow-md' : ''
-                          }`}
-                          title={`Passage 1: Question ${idx + 1}`}
-                        >
-                          {idx + 1}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Passage 2 Cluster: Q11 - Q20 (Green / Emerald Theme) */}
-                <div className="p-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50/40 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-600 text-white">
-                      Passage 2 (Q11 – 20)
-                    </span>
-                    <span className="text-[10px] font-bold text-emerald-900">
-                      {questions.slice(10, 20).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {questions.slice(10, 20).map((q, i) => {
-                      const idx = i + 10;
-                      const isAns = Boolean(responses[q.Question_ID]?.selectedAnswer);
-                      const isMarked = Boolean(markedForReview[q.Question_ID]);
-                      const isCurr = idx === currentIndex;
-
-                      let btnStyle = 'bg-white text-emerald-950 border border-emerald-200 hover:bg-emerald-100';
-                      if (isMarked) {
-                        btnStyle = 'bg-purple-600 text-white font-extrabold shadow-sm';
-                      } else if (isAns) {
-                        btnStyle = 'bg-emerald-600 text-white font-extrabold shadow-sm';
-                      }
-
-                      return (
-                        <button
-                          key={q.Question_ID}
-                          type="button"
-                          onClick={() => setCurrentIndex(idx)}
-                          className={`h-7 rounded-lg text-xs font-bold transition-all ${btnStyle} ${
-                            isCurr ? 'ring-2 ring-emerald-900 ring-offset-1 scale-105 font-black shadow-md' : ''
-                          }`}
-                          title={`Passage 2: Question ${idx + 1}`}
-                        >
-                          {idx + 1}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Passage 3 Cluster: Q21 - Q30 (Purple Theme) */}
-                <div className="p-3 rounded-2xl border-2 border-purple-300 bg-purple-50/40 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-purple-600 text-white">
-                      Passage 3 (Q21 – 30)
-                    </span>
-                    <span className="text-[10px] font-bold text-purple-900">
-                      {questions.slice(20, 30).filter(q => responses[q.Question_ID]?.selectedAnswer).length}/10 answered
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {questions.slice(20, 30).map((q, i) => {
-                      const idx = i + 20;
-                      const isAns = Boolean(responses[q.Question_ID]?.selectedAnswer);
-                      const isMarked = Boolean(markedForReview[q.Question_ID]);
-                      const isCurr = idx === currentIndex;
-
-                      let btnStyle = 'bg-white text-purple-950 border border-purple-200 hover:bg-purple-100';
-                      if (isMarked) {
-                        btnStyle = 'bg-purple-600 text-white font-extrabold shadow-sm';
-                      } else if (isAns) {
-                        btnStyle = 'bg-purple-600 text-white font-extrabold shadow-sm';
-                      }
-
-                      return (
-                        <button
-                          key={q.Question_ID}
-                          type="button"
-                          onClick={() => setCurrentIndex(idx)}
-                          className={`h-7 rounded-lg text-xs font-bold transition-all ${btnStyle} ${
-                            isCurr ? 'ring-2 ring-purple-900 ring-offset-1 scale-105 font-black shadow-md' : ''
-                          }`}
-                          title={`Passage 3: Question ${idx + 1}`}
-                        >
-                          {idx + 1}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
+          </section>
+          {passageText && navigator}
         </div>
-
-        {/* RIGHT: QUESTION NAVIGATOR (ONLY SHOWN FOR NON-PASSAGE TESTS) */}
-        {!currentQuestion?.Passage_Text && (
-          <div className="lg:col-span-4 space-y-4">
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Question navigator</h3>
-
-              {/* Legend */}
-              <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-600 font-semibold border-b border-slate-100 pb-3">
-                <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-md bg-emerald-500" /> Answered ({answeredCount})</span>
-                <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-md bg-slate-200" /> Unanswered ({unansweredCount})</span>
-                <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-md bg-purple-500" /> Marked ({reviewCount})</span>
-                <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-md border-2 border-blue-900" /> Current</span>
-              </div>
-
-              {/* Question Grid (30 Questions) */}
-              <div className="grid grid-cols-5 gap-2 max-h-64 overflow-y-auto p-1">
-                {questions.map((q, idx) => {
-                  const isAns = Boolean(responses[q.Question_ID]?.selectedAnswer);
-                  const isMarked = Boolean(markedForReview[q.Question_ID]);
-                  const isCurr = idx === currentIndex;
-
-                  let btnBg = 'bg-slate-100 text-slate-700 hover:bg-slate-200';
-                  if (isMarked) {
-                    btnBg = 'bg-purple-600 text-white';
-                  } else if (isAns) {
-                    btnBg = 'bg-emerald-600 text-white';
-                  }
-
-                  return (
-                    <button
-                      key={q.Question_ID}
-                      type="button"
-                      onClick={() => setCurrentIndex(idx)}
-                      className={`h-9 rounded-xl text-xs font-bold transition-all relative ${btnBg} ${
-                        isCurr ? 'ring-2 ring-blue-900 ring-offset-2 scale-105' : ''
-                      }`}
-                    >
-                      {idx + 1}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmModal(true)}
-                  className="w-full py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md transition-all flex items-center justify-center gap-2"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Submit assessment</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
+        {!passageText && <div className="lg:col-span-4">{navigator}</div>}
       </div>
 
-      {/* CONFIRMATION MODAL BEFORE FINAL SUBMISSION */}
-      {showConfirmModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-6">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
+      {isConfirming && (
+        <div role="dialog" aria-modal="true" aria-labelledby="submit-title" className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <h3 id="submit-title" className="text-lg font-black text-slate-900">Submit this assessment?</h3>
+            <p className="text-sm text-slate-700">You cannot change your answers after submitting. You have {formatTime(secondsLeft)} left.</p>
+            {unanswered.length > 0 ? (
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Submit this assessment?</h3>
-                <p className="text-xs text-slate-500">You have one attempt. You cannot change your answers after submitting.</p>
+                <p className="text-sm font-bold text-rose-800">{unanswered.length} {unanswered.length === 1 ? 'question is' : 'questions are'} not answered</p>
+                <div className="mt-2 flex flex-wrap gap-2">{unanswered.map(n => <button key={n} type="button" aria-label={`Go to question ${n}`} onClick={() => { goTo(n - 1); setIsConfirming(false); }} className="w-10 h-9 rounded-lg border border-slate-300 text-sm font-bold">{n}</button>)}</div>
               </div>
-            </div>
-
-            {/* Metrics Breakdown */}
-            <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-200 text-center text-xs">
-              <div>
-                <span className="text-[10px] text-slate-400 block uppercase">Answered</span>
-                <span className="text-lg font-bold text-emerald-600">{answeredCount}</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-400 block uppercase">Unanswered</span>
-                <span className="text-lg font-bold text-rose-600">{unansweredCount}</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-400 block uppercase">Marked</span>
-                <span className="text-lg font-bold text-purple-600">{reviewCount}</span>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowConfirmModal(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
-              >
-                Return to assessment
-              </button>
-              <button
-                type="button"
-                onClick={() => handleFinalSubmit('MANUAL')}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-1.5"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Submit</span>
-              </button>
+            ) : <p className="text-sm font-bold text-emerald-800">All {questions.length} questions are answered.</p>}
+            {marked.length > 0 && <p className="text-sm text-slate-700">Marked for review: {marked.map(id => questions.findIndex(q => q.Question_ID === id) + 1).filter(Boolean).sort((a, b) => a - b).join(', ')}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" autoFocus onClick={() => setIsConfirming(false)} className="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-800 hover:bg-slate-100">Keep working</button>
+              <button type="button" onClick={() => submit('MANUAL')} className="px-5 py-2.5 rounded-xl text-sm font-bold bg-blue-800 hover:bg-blue-900 text-white">Submit</button>
             </div>
           </div>
         </div>
       )}
-
     </div>
   );
 };

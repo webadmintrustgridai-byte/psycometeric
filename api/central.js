@@ -72,6 +72,19 @@ function asCandidate(payload, { candidate, admin }) {
   return { payload: { ...rest, candidateId: ownId, ...(adminEmail && { alertEmail: adminEmail }) } };
 }
 
+/** The server, not the browser, says when a test started or ended and that the rules apply. */
+function underExamRules(payload, context) {
+  const checked = asCandidate(payload, context);
+  if (context.admin) return checked;
+  return {
+    payload: {
+      ...checked.payload,
+      enforceRules: true,
+      serverReceivedAt: new Date().toISOString()
+    }
+  };
+}
+
 const candidateAction = (key, extra = {}) => ({
   access: 'candidate',
   key,
@@ -99,6 +112,20 @@ const central = createCentralAuth({
       })
     },
     getEmailAlerts: { access: 'admin', read: true },
+    getAdminSnapshot: { access: 'admin', read: true },
+    getCandidateRecord: { access: 'admin', read: true },
+    getItemStatistics: { access: 'admin', read: true },
+    checkDatabaseHealth: { access: 'admin', read: true },
+    // A candidate always receives their own batch and attempts, whatever ID the browser sent.
+    getCandidatePortal: {
+      access: 'candidate',
+      read: true,
+      prepare: (payload, { candidate, admin }) => {
+        if (admin) return {};
+        if (!candidate.appRecordId) throw new CentralAuthError('Please sign in again.', 401);
+        return { payload: { action: 'getCandidatePortal', candidateId: candidate.appRecordId } };
+      }
+    },
     testEmailAlert: { access: 'admin', read: true },
     sendAllTestEmails: { access: 'admin', read: true },
 
@@ -132,12 +159,16 @@ const central = createCentralAuth({
     saveAcademicProfile: candidateAction(p => p.candidateId),
     saveCandidateActivities: candidateAction(p => p.candidateId),
     saveEntranceExamDetails: candidateAction(p => p.candidateId),
-    startAssessment: candidateAction(p => p.attempt?.Attempt_ID),
+    startAssessment: candidateAction(p => p.attempt?.Attempt_ID, { prepare: underExamRules }),
+    saveAssessmentResponses: candidateAction(p => p.attemptId, {
+      belongsTo: p => attemptOf(p.attemptId)
+    }),
     saveAssessmentResponse: candidateAction(
       p => `${p.response?.Attempt_ID}:${p.response?.Question_ID}`,
       { belongsTo: p => attemptOf(p.response?.Attempt_ID) }
     ),
     submitAssessment: candidateAction(p => p.attemptId, {
+      prepare: underExamRules,
       belongsTo: p => attemptOf(p.attemptId)
     }),
     submitVideoProfile: candidateAction(p => p.video?.Video_ID),
@@ -174,7 +205,8 @@ const central = createCentralAuth({
     createBatch: adminAction(p => p.batch?.Batch_ID),
     updateBatch: adminAction(p => p.batch?.Batch_ID),
     assignCandidatesToBatch: adminAction(),
-    markCandidateAttendance: adminAction(p => `${p.batchId}:${p.candidateId}`)
+    removeCandidateFromBatch: adminAction(),
+    markCandidateAttendance: adminAction()
   }
 });
 

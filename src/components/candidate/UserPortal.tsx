@@ -1,17 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Candidate,
   CandidateAssessmentStatus,
   CandidateDashboard,
   formatSetLabel,
   QuestionSetCode
 } from '../../types';
-import { ApiService } from '../../services/apiService';
+import { ApiService, SYNC_REFUSED_EVENT } from '../../services/apiService';
 import { PsychometricTestStation } from './PsychometricTestStation';
-import { AlertTriangle, CheckCircle2, Circle, Clock3, Lock, Play } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Circle, Clock3, CloudOff, Lock, Play } from 'lucide-react';
 
 interface UserPortalProps {
-  candidate?: Candidate;
+  candidateId?: string;
   routeSetCode?: QuestionSetCode;
 }
 
@@ -39,6 +38,13 @@ const formatSchedule = (batch: NonNullable<CandidateDashboard['batch']>): string
   return `${day}, ${batch.startTime} to ${batch.endTime}`;
 };
 
+/** For example "2 h 5 min". */
+const formatWait = (seconds: number): string => {
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes >= 48 * 60) return `${Math.floor(minutes / 1440)} days`;
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
+};
+
 const Notice: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <div role="alert" className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center">
     <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto mb-3" />
@@ -47,18 +53,54 @@ const Notice: React.FC<{ title: string; children: React.ReactNode }> = ({ title,
   </div>
 );
 
-export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode }) => {
-  const [openAssessmentId, setOpenAssessmentId] = useState<string | null>(null);
+export const UserPortal: React.FC<UserPortalProps> = ({ candidateId, routeSetCode }) => {
+  const [openAttemptId, setOpenAttemptId] = useState<string | null>(null);
+  const [openingId, setOpeningId] = useState('');
   const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [isOffline, setIsOffline] = useState(false);
   const [, refresh] = useState(0);
 
-  // Re-check every 30 seconds so cards unlock when the batch window opens.
-  useEffect(() => {
-    const timer = setInterval(() => refresh(n => n + 1), 30000);
-    return () => clearInterval(timer);
+  /** Brings the batch, extra time and resets from the server. */
+  const sync = useCallback(async () => {
+    const result = await ApiService.pullAllFromGas().catch(() => ({ success: false }));
+    setIsLoading(false);
+    setIsOffline(!result.success && !navigator.onLine);
+    refresh(n => n + 1);
   }, []);
 
+  useEffect(() => {
+    void sync();
+    // Cards unlock when the batch window opens.
+    const clock = setInterval(() => {
+      if (ApiService.getWaitingCount() > 0) void ApiService.flushSyncQueue();
+      refresh(n => n + 1);
+    }, 15_000);
+    // Not all candidates of a laboratory at the same moment.
+    const download = setInterval(() => { if (!document.hidden) void sync(); }, 110_000 + Math.random() * 20_000);
+    const onFocus = () => void sync();
+    const onRefused = () => refresh(n => n + 1);
+    window.addEventListener('online', onFocus);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener(SYNC_REFUSED_EVENT, onRefused);
+    return () => {
+      clearInterval(clock);
+      clearInterval(download);
+      window.removeEventListener('online', onFocus);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener(SYNC_REFUSED_EVENT, onRefused);
+    };
+  }, [sync]);
+
+  const closeTest = useCallback((message?: string) => {
+    setOpenAttemptId(null);
+    setError(message || '');
+    void sync();
+  }, [sync]);
+
+  const candidate = candidateId ? ApiService.getCandidateById(candidateId) : undefined;
   if (!candidate) {
+    if (isLoading && candidateId) return <p role="status" className="py-20 text-center text-sm font-bold text-slate-700">Loading your assessments…</p>;
     return (
       <Notice title="Candidate profile unavailable">
         Please sign out and sign in again, or contact the assessment coordinator.
@@ -68,7 +110,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
 
   const dashboard = ApiService.getCandidateDashboard(candidate.Candidate_ID);
 
-  if (routeSetCode && routeSetCode !== dashboard.setCode) {
+  // Until the first download, this browser may hold an old set.
+  if (routeSetCode && routeSetCode !== dashboard.setCode && !openAttemptId) {
+    if (isLoading) return <p role="status" className="py-20 text-center text-sm font-bold text-slate-700">Loading your assessments…</p>;
     return (
       <Notice title="This link is not for your assessment">
         Please use the link your assessment coordinator sent you, or ask them for a new one.
@@ -76,27 +120,34 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
     );
   }
 
-  if (openAssessmentId) {
+  if (openAttemptId) {
     return (
       <PsychometricTestStation
+        key={openAttemptId}
         candidate={candidate}
-        assessmentId={openAssessmentId}
-        initialSetCode={dashboard.setCode}
-        onFinish={() => setOpenAssessmentId(null)}
+        attempt={ApiService.getAttempts().find(a => a.Attempt_ID === openAttemptId)}
+        onSync={sync}
+        onClose={closeTest}
       />
     );
   }
 
-  const openAssessment = (id: string, durationMinutes: number) => {
+  const openAssessment = async (id: string, durationMinutes: number) => {
+    setError('');
+    setOpeningId(id);
     try {
       // Starts a new attempt, or returns the one already in progress.
-      ApiService.startAssessmentAttempt(candidate.Candidate_ID, id, durationMinutes, dashboard.setCode);
-      setError('');
-      setOpenAssessmentId(id);
+      const attempt = await ApiService.openAssessment(candidate.Candidate_ID, id, durationMinutes, dashboard.setCode);
+      setOpenAttemptId(attempt.Attempt_ID);
     } catch (err: any) {
       setError(err.message || 'The assessment could not be opened. Please try again.');
+    } finally {
+      setOpeningId('');
     }
   };
+  const batch = dashboard.batch;
+  const isOver = Boolean(batch && batch.closesInSeconds <= 0);
+  const waitingCount = ApiService.getWaitingCount();
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -106,7 +157,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
           <dl className="grid grid-cols-2 gap-3 sm:min-w-[300px]">
             <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
               <dt className="text-xs font-semibold text-slate-600">Batch</dt>
-              <dd className="text-sm font-black text-slate-900 mt-0.5 break-words">{dashboard.batch?.name || 'Not assigned'}</dd>
+              <dd className="text-sm font-black text-slate-900 mt-0.5 break-words">{batch?.name || (isLoading ? 'Loading…' : 'Not assigned')}
+                {batch?.laboratory && <span className="block text-xs font-semibold text-slate-600">{batch.laboratory}</span>}</dd>
             </div>
             <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
               <dt className="text-xs font-semibold text-slate-600">Assessment set</dt>
@@ -134,7 +186,19 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
         </div>
       </section>
 
-      {!dashboard.batch && (
+      {waitingCount > 0 && (
+        <div role="status" className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900 flex gap-2">
+          <CloudOff className="w-5 h-5 flex-shrink-0" />
+          Some of your answers are saved on this computer, but not sent yet. Keep this page open and do not sign out. They are sent as soon as the connection is back.
+        </div>
+      )}
+      {isOffline && waitingCount === 0 && (
+        <div role="status" className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900">
+          There is no connection at the moment, so this page may not be up to date.
+        </div>
+      )}
+
+      {!batch && !isLoading && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900">
           You have not been assigned to a batch yet. Your assessments will unlock once the assessment coordinator assigns you.
         </div>
@@ -146,12 +210,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
 
       <section className="bg-blue-50 border border-blue-200 rounded-2xl p-5">
         <h2 className="font-bold text-blue-950">Instructions</h2>
-        {dashboard.batch && (
-          <p className="mt-2 text-sm font-semibold text-blue-950">Your assessment window: {formatSchedule(dashboard.batch)}</p>
+        {batch && (
+          <p className="mt-2 text-sm font-semibold text-blue-950">Your assessment window: {formatSchedule(batch)}
+            {batch.opensInSeconds > 0 ? ` (opens in ${formatWait(batch.opensInSeconds)})` : isOver ? ' (over)' : ` (closes in ${formatWait(batch.closesInSeconds)})`}
+          </p>
         )}
         <ul className="mt-2 text-sm text-blue-900 space-y-1 list-disc pl-5">
           <li>You have three assessments, each with its own time limit.</li>
-          <li>The timer starts when you select Start. It keeps running if you refresh or close the page.</li>
+          <li>Start each assessment within your window. The timer starts when you select Start and keeps running if you refresh or close the page.</li>
           <li>Your answers are saved as you select them. An assessment is submitted automatically when its time ends.</li>
           <li>You have one attempt at each assessment and cannot change your answers after submitting.</li>
           <li>Copying, pasting and right-clicking are disabled. Leaving the assessment tab is recorded.</li>
@@ -179,13 +245,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidate, routeSetCode 
               </p>
               <button
                 type="button"
-                disabled={!canOpen}
-                onClick={() => openAssessment(assessment.id, assessment.durationMinutes)}
+                disabled={!canOpen || Boolean(openingId)}
+                onClick={() => void openAssessment(assessment.id, assessment.durationMinutes)}
                 className={`mt-4 w-full py-3 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 ${
                   canOpen ? 'bg-blue-700 text-white hover:bg-blue-800' : 'bg-slate-100 text-slate-500 cursor-not-allowed'
                 }`}
               >
-                {BUTTON_TEXT[assessment.status]}
+                {openingId === assessment.id ? 'Opening…' : assessment.status === 'LOCKED' && isOver ? 'The window is over' : BUTTON_TEXT[assessment.status]}
               </button>
             </article>
           );

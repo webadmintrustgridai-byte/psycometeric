@@ -116,23 +116,23 @@ export interface CandidateFullAcademicProfile {
     schoolName: string;
     board: string;
     passingYear: string;
-    mathsMarks: number;
-    scienceMarks: number;
-    englishMarks: number;
-    totalMarks: number;
-    percentage: number;
+    mathsMarks?: number;
+    scienceMarks?: number;
+    englishMarks?: number;
+    totalMarks?: number;
+    percentage?: number;
   };
   hsc12: {
     schoolName: string;
     board: string;
     passingYear: string;
-    mathsMarks: number;
-    physicsMarks: number;
-    chemistryMarks: number;
-    mpcGroupMarks: number;
-    englishMarks: number;
-    totalMarks: number;
-    percentage: number;
+    mathsMarks?: number;
+    physicsMarks?: number;
+    chemistryMarks?: number;
+    mpcGroupMarks?: number;
+    englishMarks?: number;
+    totalMarks?: number;
+    percentage?: number;
   };
   college: {
     collegeName: string;
@@ -146,8 +146,8 @@ export interface CandidateFullAcademicProfile {
       maxMarks: number;
       cgpa: number;
     }[];
-    overallCGPA: number;
-    backlogs: number;
+    overallCGPA?: number;
+    backlogs?: number;
     arrearsHistory: string;
   };
 }
@@ -349,6 +349,10 @@ export interface AssessmentAttempt {
   Total_Marks: number; // 30
   Submission_Type: 'MANUAL' | 'AUTO_TIME_EXPIRED' | 'ADMIN_FORCE';
   Retake_Number: number;
+  /** How often the candidate left the test tab. Known to the administrator only. */
+  Tab_Switch_Warnings?: number;
+  /** How long after the allowed time the server received the submission. */
+  Late_Seconds?: number;
 }
 
 // ==========================================
@@ -609,7 +613,15 @@ export type CandidateAssessmentStatus = 'NOT_STARTED' | 'AVAILABLE' | 'IN_PROGRE
 
 /** Everything the candidate dashboard may show. Scores and other sets are left out on purpose. */
 export interface CandidateDashboard {
-  batch?: { name: string; date: string; startTime: string; endTime: string };
+  batch?: {
+    name: string;
+    laboratory: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    opensInSeconds: number;
+    closesInSeconds: number;
+  };
   setCode?: QuestionSetCode;
   completedCount: number;
   assessments: {

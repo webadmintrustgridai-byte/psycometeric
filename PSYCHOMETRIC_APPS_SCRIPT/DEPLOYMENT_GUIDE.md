@@ -12,6 +12,25 @@ This guide provides instructions to connect Google Sheets and Google Apps Script
 
 ---
 
+## Updating to version 6.0.0
+
+Do these steps in this order, when no assessment is running. The new script works with the old web app, but the new web app needs the new script to share batches, sets and answers between computers.
+
+1. In the Google Sheet, choose **File > Make a copy** as a backup.
+2. Paste the new `AllInOneCode.gs` over the old code and save.
+3. Run **`setupMasterDatabase`** once. It adds the new tabs and columns and keeps existing rows.
+4. Choose **Deploy > Manage deployments > Edit > New version > Deploy**. Editing the existing deployment keeps the same address.
+5. Deploy the web app.
+6. Sign in to the admin portal and choose **Check data**. If a yellow message says that the script is an older version, step 4 is missing.
+
+The first administrator browser that signs in uploads the batches and sets that existed only in that browser. Use the computer on which the batches were made.
+
+New tabs: `DB_17_Assessment_Sets`, `DB_18_Batches`, `DB_19_Batch_Candidates` and `DB_20_Answer_Drafts`.
+
+Optional Script Property `EMAIL_ALERT_MODE`: `ALL` (the default), `RESULTS_ONLY` (no email when a test starts) or `OFF`. A consumer Google account can email 100 recipients per day, and each assessment sends two emails with `ALL`.
+
+---
+
 ## 1-Minute Setup (Single Script File)
 
 We have provided a single self-contained script file that automatically sets up all 14 database sheets, headers, authentication, academic profile ledgers, questions, server timers, and scoring in one click:

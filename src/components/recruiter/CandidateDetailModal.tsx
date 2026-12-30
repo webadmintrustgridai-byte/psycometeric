@@ -1,1080 +1,402 @@
 /**
  * TRUSTGRID.AI - ONLINE PSYCHOMETRIC ASSESSMENT PLATFORM
- * CandidateDetailModal.tsx - Candidate Psychometric Results, Academic Profile & Admin Master Control
+ * CandidateDetailModal.tsx - Results, marks and administrator changes of one candidate
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Candidate,
-  AssessmentAssignment,
-  AcademicProfileRecord,
-  EntranceExamRecord,
-  CandidateFullAcademicProfile,
-  CONSOLIDATED_ASSESSMENTS
+  AcademicProfileRecord, Candidate, CandidateFullAcademicProfile, CONSOLIDATED_ASSESSMENTS, EntranceExamRecord, formatSetLabel
 } from '../../types';
 import { ApiService } from '../../services/apiService';
+import { currentAttempt, formatMoment, isFinished, percentOf } from '../../utils/attempts';
 import { RadarChart } from '../common/RadarChart';
-import {
-  X,
-  User,
-  BrainCircuit,
-  ExternalLink,
-  CheckCircle2,
-  Sliders,
-  Clock,
-  RotateCcw,
-  Save,
-  GraduationCap,
-  Video,
-  Award,
-  AlertCircle
-} from 'lucide-react';
+import { BrainCircuit, Download, GraduationCap, RotateCcw, Save, Sliders, X } from 'lucide-react';
+
+type Tab = 'PSYCHOMETRICS' | 'ACADEMIC_EXAMS' | 'ADMIN_CONTROLS';
 
 interface CandidateDetailModalProps {
   candidate: Candidate;
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'PSYCHOMETRICS' | 'ACADEMIC_EXAMS' | 'ADMIN_CONTROLS';
+  initialTab?: Tab;
   onCandidateUpdated?: () => void;
 }
 
+const ADMIN_ID = 'ADM_001';
+const EXAMS = [
+  { name: 'JEE_MAIN', label: 'JEE Main' },
+  { name: 'JEE_ADVANCED', label: 'JEE Advanced' },
+  { name: 'BITSAT', label: 'BITSAT' },
+  { name: 'GATE', label: 'GATE' }
+] as const;
+const EXAM_FIELDS = ['Score', 'Percentile', 'Rank'] as const;
+
+const MARKS: { level: AcademicProfileRecord['Education_Level']; title: string; fields: { key: keyof AcademicProfileRecord; label: string; max: number }[] }[] = [
+  { level: '10TH', title: '10th standard', fields: [
+    { key: 'Mathematics_Marks', label: 'Mathematics', max: 200 }, { key: 'Science_Marks', label: 'Science', max: 200 },
+    { key: 'English_Marks', label: 'English', max: 200 }, { key: 'Percentage', label: 'Percentage', max: 100 }] },
+  { level: '12TH', title: '12th standard', fields: [
+    { key: 'Mathematics_Marks', label: 'Mathematics', max: 200 }, { key: 'Physics_Marks', label: 'Physics', max: 200 },
+    { key: 'Chemistry_Marks', label: 'Chemistry', max: 200 }, { key: 'English_Marks', label: 'English', max: 200 },
+    { key: 'Percentage', label: 'Percentage', max: 100 }] },
+  { level: 'COLLEGE_SEMESTER', title: 'College', fields: [
+    { key: 'Overall_CGPA', label: 'Overall CGPA', max: 10 }, { key: 'Backlogs', label: 'Backlogs', max: 99 }] }
+];
+
+const DETAILS: { key: keyof Candidate; label: string; type?: string }[] = [
+  { key: 'Full_Name', label: 'Full name' },
+  { key: 'Primary_Email', label: 'Contact email', type: 'email' },
+  { key: 'Mobile_Number', label: 'Mobile' },
+  { key: 'WhatsApp_Number', label: 'WhatsApp' },
+  { key: 'College_Name', label: 'College' },
+  { key: 'Department', label: 'Department' },
+  { key: 'Degree', label: 'Degree' },
+  { key: 'Academic_Year', label: 'Academic year' },
+  { key: 'Current_Semester', label: 'Semester' },
+  { key: 'College_ID_Number', label: 'College ID number' }
+];
+
+const asText = (value: unknown) => (value === undefined || value === null ? '' : String(value));
+/** An empty field means that nothing is recorded, not zero. */
+const asNumber = (text: string | undefined) => (text === undefined || text.trim() === '' ? undefined : Number(text));
+
 export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
-  candidate,
-  isOpen,
-  onClose,
-  initialTab = 'PSYCHOMETRICS',
-  onCandidateUpdated
+  candidate, isOpen, onClose, initialTab = 'PSYCHOMETRICS', onCandidateUpdated
 }) => {
-  const [activeTab, setActiveTab] = useState<'PSYCHOMETRICS' | 'ACADEMIC_EXAMS' | 'ADMIN_CONTROLS'>(initialTab);
+  const id = candidate.Candidate_ID;
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [loadState, setLoadState] = useState<'LOADING' | 'READY' | 'FAILED'>('LOADING');
+  const [academic, setAcademic] = useState<AcademicProfileRecord[]>(() => ApiService.getAcademicProfiles(id));
+  const [exams, setExams] = useState<EntranceExamRecord[]>(() => ApiService.getEntranceExams(id));
+  /** Only what the administrator changed, so that nothing else is written. */
+  const [changes, setChanges] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [resetting, setResetting] = useState('');
+  const [reason, setReason] = useState('');
 
-  // Sync tab if initialTab changes
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+  useEffect(() => setTab(initialTab), [initialTab]);
 
-  // Data fetching
-  const scores = ApiService.getScores(candidate.Candidate_ID);
-  const completedAttempts = ApiService.getAttempts().filter(a =>
-    a.Candidate_ID === candidate.Candidate_ID &&
-    (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED')
-  );
-  const resultFor = (assessmentId: string): string => {
-    const attempt = [...completedAttempts].reverse().find(a => a.Assessment_ID === assessmentId);
-    return attempt ? `${attempt.Score}/${attempt.Total_Marks}` : 'Not completed';
+  const load = async () => {
+    setLoadState('LOADING');
+    const record = await ApiService.fetchCandidateRecord(id).catch(() => null);
+    if (record) {
+      setAcademic(record.academic);
+      setExams(record.exams);
+    }
+    setLoadState(record ? 'READY' : 'FAILED');
   };
-  const academicRecords = ApiService.getAcademicProfiles(candidate.Candidate_ID);
-  const existingEntranceExams = ApiService.getEntranceExams(candidate.Candidate_ID);
-  const videoProfiles = ApiService.getVideoProfiles(candidate.Candidate_ID);
-  const [assignments, setAssignments] = useState<AssessmentAssignment[]>(() =>
-    ApiService.getAssignmentsForCandidate(candidate.Candidate_ID)
-  );
-
-  // Editable Candidate State
-  const [editName, setEditName] = useState(candidate.Full_Name || '');
-  const [editEmail, setEditEmail] = useState(candidate.Primary_Email || candidate.Email || '');
-  const [editMobile, setEditMobile] = useState(candidate.Mobile_Number || candidate.Phone_Number || '');
-  const [editWhatsApp, setEditWhatsApp] = useState(candidate.WhatsApp_Number || candidate.Phone_Number || '');
-  const [editCollege, setEditCollege] = useState(candidate.College_Name || candidate.University || '');
-  const [editDept, setEditDept] = useState(candidate.Department || 'Computer Science & Engineering');
-  const [editDegree, setEditDegree] = useState(candidate.Degree || candidate.Qualification || 'B.Tech');
-  const [editYear, setEditYear] = useState(candidate.Academic_Year || '4th Year');
-  const [editSemester, setEditSemester] = useState(candidate.Current_Semester || 'Semester 7');
-  const [editCollegeId, setEditCollegeId] = useState(candidate.College_ID_Number || '');
-
-  // Academic Records State
-  const rec10 = academicRecords.find(a => a.Education_Level === '10TH');
-  const rec12 = academicRecords.find(a => a.Education_Level === '12TH');
-  const recCol = academicRecords.find(a => a.Education_Level === 'COLLEGE_SEMESTER');
-
-  const [math10, setMath10] = useState<number>(rec10?.Mathematics_Marks || 95);
-  const [sci10, setSci10] = useState<number>(rec10?.Science_Marks || 92);
-  const [eng10, setEng10] = useState<number>(rec10?.English_Marks || 90);
-  const [perc10, setPerc10] = useState<number>(rec10?.Percentage || 93.5);
-
-  const [math12, setMath12] = useState<number>(rec12?.Mathematics_Marks || 96);
-  const [phy12, setPhy12] = useState<number>(rec12?.Physics_Marks || 94);
-  const [chem12, setChem12] = useState<number>(rec12?.Chemistry_Marks || 91);
-  const [eng12, setEng12] = useState<number>(rec12?.English_Marks || 89);
-  const [perc12, setPerc12] = useState<number>(rec12?.Percentage || 93.8);
-
-  const [overallCGPA, setOverallCGPA] = useState<number>(recCol?.Overall_CGPA || 8.95);
-
-  // Entrance Exams State
-  const jeeRecord = existingEntranceExams.find(e => e.Examination_Name === 'JEE_MAIN' || e.Examination_Name === 'JEE_ADVANCED');
-  const bitsatRecord = existingEntranceExams.find(e => e.Examination_Name === 'BITSAT');
-  const gateRecord = existingEntranceExams.find(e => e.Examination_Name === 'GATE');
-
-  const [jeeScore, setJeeScore] = useState<string>(jeeRecord?.Score ? String(jeeRecord.Score) : '260');
-  const [jeePercentile, setJeePercentile] = useState<string>(jeeRecord?.Percentile ? String(jeeRecord.Percentile) : '99.12');
-  const [jeeRank, setJeeRank] = useState<string>(jeeRecord?.Rank ? String(jeeRecord.Rank) : '8420');
-
-  const [bitsatScore, setBitsatScore] = useState<string>(bitsatRecord?.Score ? String(bitsatRecord.Score) : '342');
-  const [bitsatPercentile, setBitsatPercentile] = useState<string>(bitsatRecord?.Percentile ? String(bitsatRecord.Percentile) : '98.8');
-  const [bitsatRank, setBitsatRank] = useState<string>(bitsatRecord?.Rank ? String(bitsatRecord.Rank) : '2150');
-
-  const [gateScore, setGateScore] = useState<string>(gateRecord?.Score ? String(gateRecord.Score) : '785');
-  const [gatePercentile, setGatePercentile] = useState<string>(gateRecord?.Percentile ? String(gateRecord.Percentile) : '99.42');
-  const [gateRank, setGateRank] = useState<string>(gateRecord?.Rank ? String(gateRecord.Rank) : '312');
-
-  // Assessment Override State (Duration & Attempts for 3 assessments)
-  const [asmDurations, setAsmDurations] = useState<{ [id: string]: number }>({
-    ASM_APTITUDE: 30,
-    ASM_COMPREHENSION: 45,
-    ASM_EI_SITUATIONAL: 30
-  });
-
-  const [asmAttemptsAllowed, setAsmAttemptsAllowed] = useState<{ [id: string]: number }>({
-    ASM_APTITUDE: 1,
-    ASM_COMPREHENSION: 1,
-    ASM_EI_SITUATIONAL: 1
-  });
-
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
-
-  // Initialize duration and attempt limits from existing assignments
   useEffect(() => {
-    const userAssignments = ApiService.getAssignmentsForCandidate(candidate.Candidate_ID);
-    setAssignments(userAssignments);
-    const durs: { [id: string]: number } = { ASM_APTITUDE: 30, ASM_COMPREHENSION: 45, ASM_EI_SITUATIONAL: 30 };
-    const atts: { [id: string]: number } = { ASM_APTITUDE: 1, ASM_COMPREHENSION: 1, ASM_EI_SITUATIONAL: 1 };
-    userAssignments.forEach(a => {
-      if (a.Duration_Minutes) durs[a.Assessment_ID] = a.Duration_Minutes;
-      if (a.Attempt_Allowed) atts[a.Assessment_ID] = a.Attempt_Allowed;
-    });
-    setAsmDurations(durs);
-    setAsmAttemptsAllowed(atts);
-  }, [candidate.Candidate_ID]);
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape' && Object.keys(changes).length === 0) onClose(); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [changes, onClose]);
 
   if (!isOpen) return null;
 
-  const personalityScores = scores.filter(s => s.Category === 'PERSONALITY');
-  const radarData = personalityScores.map(p => ({
-    label: p.Trait_Name.replace(/_/g, ' '),
-    value: p.Sten_Score,
-    maxValue: 10
-  }));
+  const stored = ApiService.getCandidates().find(c => c.Candidate_ID === id) || candidate;
+  const attempts = ApiService.getAttempts();
+  const results = ApiService.getAssessmentResults(id);
+  const assignments = ApiService.getAssignmentsForCandidate(id);
+  const psychometric = currentAttempt(attempts, id, 'ASM_EI_SITUATIONAL');
+  const radar = results
+    .filter(r => psychometric && isFinished(psychometric) && r.Attempt_ID === psychometric.Attempt_ID)
+    .map(r => ({ label: r.Section_Name, value: r.Percentage, maxValue: 100 }));
+  const hasResults = CONSOLIDATED_ASSESSMENTS.some(a => {
+    const attempt = currentAttempt(attempts, id, a.assessmentId);
+    return attempt && isFinished(attempt);
+  });
+  const hasChanges = Object.keys(changes).length > 0;
 
-  // Admin Master Save
-  const handleSaveAdminMaster = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaveSuccessMsg(null);
+  const markOf = (level: string, key: keyof AcademicProfileRecord) => asText(academic.find(r => r.Education_Level === level)?.[key]);
+  const examOf = (name: string, key: (typeof EXAM_FIELDS)[number]) => asText(exams.find(e => e.Examination_Name === name)?.[key]);
+  /** Connects an input to the changes. Typing the stored value again removes the change. */
+  const bind = (key: string, before: string) => ({
+    value: changes[key] ?? before,
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+      const value = event.target.value;
+      setChanges(current => {
+        const { [key]: _, ...others } = current;
+        return value === before ? others : { ...others, [key]: value };
+      });
+    }
+  });
 
-    // 1. Update Candidate Master
-    const fullProfile: CandidateFullAcademicProfile = {
-      sslc10: {
-        schoolName: rec10?.School_or_College || 'Secondary School',
-        board: rec10?.Board_or_University || 'CBSE',
-        passingYear: rec10?.Passing_Year || '2020',
-        mathsMarks: Number(math10),
-        scienceMarks: Number(sci10),
-        englishMarks: Number(eng10),
-        totalMarks: Number(math10) + Number(sci10) + Number(eng10) + 180,
-        percentage: Number(perc10)
-      },
-      hsc12: {
-        schoolName: rec12?.School_or_College || 'Higher Secondary College',
-        board: rec12?.Board_or_University || 'State Board',
-        passingYear: rec12?.Passing_Year || '2022',
-        mathsMarks: Number(math12),
-        physicsMarks: Number(phy12),
-        chemistryMarks: Number(chem12),
-        mpcGroupMarks: Number(math12) + Number(phy12) + Number(chem12),
-        englishMarks: Number(eng12),
-        totalMarks: Number(math12) + Number(phy12) + Number(chem12) + Number(eng12) + 90,
-        percentage: Number(perc12)
-      },
-      college: {
-        collegeName: editCollege,
-        degree: editDegree,
-        department: editDept,
-        academicYear: editYear,
-        currentSemester: editSemester,
-        semesters: [
-          { semesterNumber: 1, marks: 820, maxMarks: 1000, cgpa: 8.5 },
-          { semesterNumber: 2, marks: 840, maxMarks: 1000, cgpa: 8.7 },
-          { semesterNumber: 3, marks: 860, maxMarks: 1000, cgpa: 8.9 },
-          { semesterNumber: 4, marks: 880, maxMarks: 1000, cgpa: 9.1 },
-          { semesterNumber: 5, marks: 890, maxMarks: 1000, cgpa: 9.2 },
-          { semesterNumber: 6, marks: 910, maxMarks: 1000, cgpa: 9.4 }
-        ],
-        overallCGPA: Number(overallCGPA),
-        backlogs: 0,
-        arrearsHistory: 'Nil'
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    const changed = (prefix: string) => Object.keys(changes).some(key => key.startsWith(prefix));
+    const mark = (level: string, key: keyof AcademicProfileRecord) => asNumber(changes[`mark:${level}:${key}`] ?? markOf(level, key));
+    const base = (level: string) => academic.find(r => r.Education_Level === level);
+    /** The sum of all subjects also has subjects that are not listed here, so it is kept, not calculated. */
+    const total = (level: string) => base(level)?.Total_Marks;
+
+    const profile: Partial<CandidateFullAcademicProfile> = {};
+    if (changed('mark:10TH')) {
+      profile.sslc10 = {
+        schoolName: base('10TH')?.School_or_College || '', board: base('10TH')?.Board_or_University || '', passingYear: asText(base('10TH')?.Passing_Year),
+        mathsMarks: mark('10TH', 'Mathematics_Marks'), scienceMarks: mark('10TH', 'Science_Marks'), englishMarks: mark('10TH', 'English_Marks'),
+        totalMarks: total('10TH'), percentage: mark('10TH', 'Percentage')
+      };
+    }
+    if (changed('mark:12TH')) {
+      profile.hsc12 = {
+        schoolName: base('12TH')?.School_or_College || '', board: base('12TH')?.Board_or_University || '', passingYear: asText(base('12TH')?.Passing_Year),
+        mathsMarks: mark('12TH', 'Mathematics_Marks'), physicsMarks: mark('12TH', 'Physics_Marks'), chemistryMarks: mark('12TH', 'Chemistry_Marks'),
+        englishMarks: mark('12TH', 'English_Marks'), totalMarks: total('12TH'), percentage: mark('12TH', 'Percentage')
+      };
+    }
+    if (changed('mark:COLLEGE_SEMESTER')) {
+      const detail = (key: keyof Candidate) => changes[`detail:${key}`] ?? asText(stored[key]);
+      profile.college = {
+        collegeName: detail('College_Name'), degree: detail('Degree'), department: detail('Department'),
+        academicYear: detail('Academic_Year'), currentSemester: detail('Current_Semester'), semesters: [],
+        overallCGPA: mark('COLLEGE_SEMESTER', 'Overall_CGPA'), backlogs: mark('COLLEGE_SEMESTER', 'Backlogs'),
+        arrearsHistory: base('COLLEGE_SEMESTER')?.Arrears_History || ''
+      };
+    }
+
+    const changedExams = EXAMS.filter(exam => changed(`exam:${exam.name}:`)).map(exam => {
+      const before = exams.find(e => e.Examination_Name === exam.name);
+      const value = (key: (typeof EXAM_FIELDS)[number]) => asNumber(changes[`exam:${exam.name}:${key}`] ?? examOf(exam.name, key));
+      return {
+        Exam_Record_ID: before?.Exam_Record_ID || `ENT_${exam.name}_${id}`,
+        Candidate_ID: id,
+        Examination_Name: exam.name,
+        Examination_Year: asText(before?.Examination_Year),
+        Score: value('Score'), Percentile: value('Percentile'), Rank: value('Rank'),
+        Scorecard_URL: before?.Scorecard_URL
+      } as EntranceExamRecord;
+    });
+
+    const details: Partial<Candidate> = Object.fromEntries(
+      DETAILS.filter(d => changes[`detail:${d.key}`] !== undefined).map(d => [d.key, changes[`detail:${d.key}`].trim()]));
+    if (details.Primary_Email) details.Email = details.Primary_Email;
+
+    try {
+      if (Object.keys(details).length > 0 || Object.keys(profile).length > 0 || changedExams.length > 0) {
+        ApiService.adminUpdateCandidateMaster(ADMIN_ID, id, {
+          // Older versions of the Google Apps Script refuse an update without the email.
+          candidate: { Primary_Email: stored.Primary_Email, ...details },
+          ...(Object.keys(profile).length > 0 && { academicProfile: profile }),
+          ...(changedExams.length > 0 && { entranceExams: changedExams })
+        });
       }
-    };
-
-    const updatedExams: EntranceExamRecord[] = [];
-    if (jeeScore) {
-      updatedExams.push({
-        Exam_Record_ID: jeeRecord?.Exam_Record_ID || `ENT_JEE_${Date.now()}`,
-        Candidate_ID: candidate.Candidate_ID,
-        Examination_Name: 'JEE_MAIN',
-        Examination_Year: '2022',
-        Score: Number(jeeScore),
-        Percentile: Number(jeePercentile),
-        Rank: Number(jeeRank),
-        Scorecard_URL: jeeRecord?.Scorecard_URL,
-        Created_At: new Date().toISOString()
+      CONSOLIDATED_ASSESSMENTS.forEach(a => {
+        const minutes = asNumber(changes[`minutes:${a.assessmentId}`]);
+        const allowed = asNumber(changes[`allowed:${a.assessmentId}`]);
+        if (minutes || allowed) {
+          ApiService.adminOverrideAssessment(id, a.assessmentId, ADMIN_ID, {
+            ...(minutes && { durationMinutes: minutes }), ...(allowed && { attemptsAllowed: allowed }), reason: 'Changed in the candidate details'
+          });
+        }
       });
+      setAcademic(ApiService.getAcademicProfiles(id));
+      setExams(ApiService.getEntranceExams(id));
+      setChanges({});
+      setMessage({ text: 'Changes saved.' });
+      onCandidateUpdated?.();
+    } catch (error: any) {
+      setMessage({ text: error.message, isError: true });
     }
-    if (bitsatScore) {
-      updatedExams.push({
-        Exam_Record_ID: bitsatRecord?.Exam_Record_ID || `ENT_BIT_${Date.now()}`,
-        Candidate_ID: candidate.Candidate_ID,
-        Examination_Name: 'BITSAT',
-        Examination_Year: '2022',
-        Score: Number(bitsatScore),
-        Percentile: Number(bitsatPercentile),
-        Rank: Number(bitsatRank),
-        Created_At: new Date().toISOString()
-      });
-    }
-    if (gateScore) {
-      updatedExams.push({
-        Exam_Record_ID: gateRecord?.Exam_Record_ID || `ENT_GATE_${Date.now()}`,
-        Candidate_ID: candidate.Candidate_ID,
-        Examination_Name: 'GATE',
-        Examination_Year: '2025',
-        Score: Number(gateScore),
-        Percentile: Number(gatePercentile),
-        Rank: Number(gateRank),
-        Scorecard_URL: gateRecord?.Scorecard_URL,
-        Created_At: new Date().toISOString()
-      });
-    }
-
-    ApiService.adminUpdateCandidateMaster('ADM_001', candidate.Candidate_ID, {
-      candidate: {
-        Full_Name: editName,
-        Primary_Email: editEmail,
-        Email: editEmail,
-        Mobile_Number: editMobile,
-        WhatsApp_Number: editWhatsApp,
-        College_Name: editCollege,
-        Department: editDept,
-        Degree: editDegree,
-        Academic_Year: editYear,
-        Current_Semester: editSemester,
-        College_ID_Number: editCollegeId
-      },
-      academicProfile: fullProfile,
-      entranceExams: updatedExams
-    });
-
-    // 2. Apply Assessment Duration & Attempt Overrides
-    ['ASM_APTITUDE', 'ASM_COMPREHENSION', 'ASM_EI_SITUATIONAL'].forEach(asmId => {
-      ApiService.adminOverrideAssessment(candidate.Candidate_ID, asmId, 'ADM_001', {
-        durationMinutes: asmDurations[asmId],
-        attemptsAllowed: asmAttemptsAllowed[asmId],
-        reason: 'Admin Master Controls adjustment'
-      });
-    });
-
-    setSaveSuccessMsg('All candidate details, marks, GATE/JEE scores, and assessment duration limits saved successfully!');
-    if (onCandidateUpdated) {
-      onCandidateUpdated();
-    }
-    setTimeout(() => setSaveSuccessMsg(null), 4000);
   };
 
-  // 1-Click Reset / Unlock Assessment for retake
-  const handleUnlockAssessment = (assessmentId: string) => {
-    ApiService.adminOverrideAssessment(candidate.Candidate_ID, assessmentId, 'ADM_001', {
-      unlockRetake: true,
-      resetAttempt: true,
-      attemptsAllowed: (asmAttemptsAllowed[assessmentId] || 1) + 1,
-      reason: 'Admin 1-click retake authorization and attempt reset'
-    });
-    setAsmAttemptsAllowed(prev => ({ ...prev, [assessmentId]: (prev[assessmentId] || 1) + 1 }));
-    setSaveSuccessMsg(`Assessment ${assessmentId} successfully unlocked for retake!`);
-    if (onCandidateUpdated) onCandidateUpdated();
-    setTimeout(() => setSaveSuccessMsg(null), 4000);
+  const reset = (assessmentId: string) => {
+    ApiService.adminOverrideAssessment(id, assessmentId, ADMIN_ID, { unlockRetake: true, resetAttempt: true, reason: reason.trim() });
+    setResetting('');
+    setReason('');
+    setMessage({ text: 'The candidate can take this assessment again, within the time window of their batch.' });
+    onCandidateUpdated?.();
   };
+
+  const downloadReport = async () => {
+    try {
+      const { ReportGenerator } = await import('../../services/reportGenerator');
+      ReportGenerator.generatePsychometricPdf(stored);
+    } catch {
+      setMessage({ text: 'The report could not be created. Please try again.', isError: true });
+    }
+  };
+
+  const input = 'mt-1 w-full px-3 py-2 text-sm font-normal rounded-xl border border-slate-300 bg-white disabled:bg-slate-100';
+  const label = 'block text-xs font-bold text-slate-700';
+  const card = 'p-5 rounded-2xl border border-slate-200 bg-slate-50';
+  const recordNotice = loadState === 'LOADING'
+    ? 'Loading the marks from the Google Sheet…'
+    : loadState === 'FAILED' ? 'The marks could not be loaded from the Google Sheet, so they cannot be changed now.' : '';
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
-        
-        {/* MODAL HEADER */}
-        <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-blue-900 text-white flex items-center justify-center font-bold text-base shadow-sm">
-              {candidate.Full_Name.charAt(0)}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-extrabold text-slate-900">{candidate.Full_Name}</h3>
-                <span className="text-[10px] font-mono font-bold bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full">
-                  {candidate.Candidate_ID}
-                </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  candidate.Registration_Status === 'APPROVED'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-amber-100 text-amber-800'
-                }`}>
-                  {candidate.Registration_Status}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 font-medium">
-                {candidate.College_Name} • {candidate.Department} • {candidate.College_ID_Number}
-              </p>
-            </div>
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="candidate-title" className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-start gap-3 flex-shrink-0">
+          <div className="min-w-0 mr-auto">
+            <h3 id="candidate-title" className="font-black text-slate-900">{stored.Full_Name}</h3>
+            <p className="text-sm text-slate-600">{[id, stored.College_Name, stored.Department, stored.College_ID_Number].filter(Boolean).join(', ')}</p>
           </div>
+          {hasResults && (
+            <button type="button" onClick={downloadReport} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold whitespace-nowrap"><Download className="w-4 h-4" />PDF report</button>
+          )}
+          <button type="button" aria-label="Close" onClick={() => { if (!hasChanges || confirm('Close without saving your changes?')) onClose(); }} className="p-2 rounded-xl text-slate-600 hover:bg-slate-100"><X className="w-5 h-5" /></button>
+        </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-all"
-            >
-              <X className="w-5 h-5" />
+        <div className="px-4 border-b border-slate-200 flex gap-1 overflow-x-auto flex-shrink-0">
+          {([
+            ['PSYCHOMETRICS', 'Results', BrainCircuit], ['ACADEMIC_EXAMS', 'Marks and exams', GraduationCap], ['ADMIN_CONTROLS', 'Edit details and time limits', Sliders]
+          ] as const).map(([key, text, Icon]) => (
+            <button key={key} type="button" aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)} className={`py-3 px-3 text-sm font-bold border-b-2 inline-flex items-center gap-2 whitespace-nowrap ${tab === key ? 'border-blue-900 text-blue-900' : 'border-transparent text-slate-600'}`}>
+              <Icon className="w-4 h-4" />{text}
             </button>
-          </div>
+          ))}
         </div>
 
-        {/* TAB CONTROLS */}
-        <div className="px-6 border-b border-slate-200 bg-white flex items-center gap-2">
-          <button
-            onClick={() => setActiveTab('PSYCHOMETRICS')}
-            className={`py-3 px-3 text-xs font-bold border-b-2 flex items-center gap-1.5 transition-all ${
-              activeTab === 'PSYCHOMETRICS'
-                ? 'border-blue-900 text-blue-900'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <BrainCircuit className="w-4 h-4" />
-            <span>Psychometric & STEN Results</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('ACADEMIC_EXAMS')}
-            className={`py-3 px-3 text-xs font-bold border-b-2 flex items-center gap-1.5 transition-all ${
-              activeTab === 'ACADEMIC_EXAMS'
-                ? 'border-blue-900 text-blue-900'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <GraduationCap className="w-4 h-4" />
-            <span>Academic Profile (M/S/E, MPCE, GATE)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('ADMIN_CONTROLS')}
-            className={`py-3 px-3 text-xs font-bold border-b-2 flex items-center gap-1.5 transition-all ${
-              activeTab === 'ADMIN_CONTROLS'
-                ? 'border-purple-700 text-purple-700'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Sliders className="w-4 h-4 text-purple-600" />
-            <span className="font-extrabold">Edit details & time limits</span>
-          </button>
-        </div>
-
-        {/* SUCCESS NOTIFICATION */}
-        {saveSuccessMsg && (
-          <div className="mx-6 mt-4 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-            <span>{saveSuccessMsg}</span>
-          </div>
-        )}
-
-        {/* MODAL BODY */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
-
-          {/* =========================================================================
-              TAB 1: PSYCHOMETRICS
-              ========================================================================= */}
-          {activeTab === 'PSYCHOMETRICS' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                  <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2 text-center">
-                    Candidate STEN Profile Radar (Normative Mean 5.5)
-                  </h4>
-                  <RadarChart data={radarData} size={280} />
-                </div>
-
-                <div className="space-y-3">
-                  {CONSOLIDATED_ASSESSMENTS.map(a => (
-                    <div key={a.assessmentId} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-                      <span className="text-sm text-slate-800 font-bold">{a.name}</span>
-                      <span className="text-lg font-extrabold text-slate-900 whitespace-nowrap">{resultFor(a.assessmentId)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Trait Interpretations */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                  Normative STEN Trait Interpretations
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {scores.map(sc => (
-                    <div key={sc.Score_ID} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-800">{sc.Trait_Name.replace(/_/g, ' ')}</span>
-                        <span className="text-xs font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
-                          STEN {sc.Sten_Score}/10 ({sc.Percentile}th %ile)
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 leading-relaxed">{sc.Interpretation}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+        <div className="p-6 overflow-y-auto flex-1 space-y-5">
+          {message && (
+            <p role={message.isError ? 'alert' : 'status'} className={`rounded-xl border px-4 py-3 text-sm ${message.isError ? 'border-rose-200 bg-rose-50 text-rose-900' : 'border-blue-200 bg-blue-50 text-blue-900'}`}>{message.text}</p>
           )}
 
-          {/* =========================================================================
-              TAB 2: ACADEMIC PROFILE (M/S/E, MPCE, SEMESTERS & GATE SCORES)
-              ========================================================================= */}
-          {activeTab === 'ACADEMIC_EXAMS' && (
-            <div className="space-y-6">
-              
-              {/* 10TH & 12TH MARKS CARDS */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                
-                {/* 10TH MARKS (M / S / E) */}
-                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <h4 className="text-xs font-bold text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
-                      <Award className="w-4 h-4 text-blue-700" />
-                      <span>10th Standard Marks (M / S / E)</span>
-                    </h4>
-                    <span className="text-xs font-extrabold text-blue-900">{perc10}%</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">Mathematics</span>
-                      <span className="text-sm font-extrabold text-slate-900">{math10}/100</span>
+          {tab === 'PSYCHOMETRICS' && (
+            <>
+              {CONSOLIDATED_ASSESSMENTS.map(a => {
+                const attempt = currentAttempt(attempts, id, a.assessmentId);
+                const isDone = attempt && isFinished(attempt);
+                return (
+                  <section key={a.assessmentId} className={card}>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h4 className="font-black text-slate-900">{a.name}</h4>
+                      <span className="font-black text-slate-900 whitespace-nowrap">{isDone ? `${attempt.Score}/${attempt.Total_Marks} (${percentOf(attempt)}%)` : attempt ? 'In progress' : 'Not started'}</span>
                     </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">Science</span>
-                      <span className="text-sm font-extrabold text-slate-900">{sci10}/100</span>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">English</span>
-                      <span className="text-sm font-extrabold text-slate-900">{eng10}/100</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    School: {rec10?.School_or_College || 'National High School'} • Board: {rec10?.Board_or_University || 'CBSE'}
-                  </p>
-                </div>
+                    {isDone && (
+                      <>
+                        <p className="text-sm text-slate-600">
+                          {formatSetLabel(attempt.Set_Code)}, submitted {formatMoment(attempt.End_Timestamp)}, {attempt.Answered_Questions} of {attempt.Total_Questions} answered
+                          {attempt.Tab_Switch_Warnings ? `, left the test tab ${attempt.Tab_Switch_Warnings} times` : ''}
+                        </p>
+                        <ul className="mt-3 space-y-2">
+                          {results.filter(r => r.Attempt_ID === attempt.Attempt_ID).map(r => (
+                            <li key={r.Result_ID}>
+                              <div className="flex justify-between gap-3 text-sm"><span>{r.Section_Name}</span><span className="tabular-nums font-bold">{r.Score}/{r.Total_Marks} ({r.Percentage}%)</span></div>
+                              <div className="mt-1 h-1.5 bg-slate-200 rounded-r"><div className="h-1.5 rounded-r bg-blue-700" style={{ width: `${r.Percentage}%` }} /></div>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </section>
+                );
+              })}
+              {radar.length >= 3 && (
+                <section className={`${card} flex flex-col items-center`}>
+                  <h4 className="font-black text-slate-900">Psychometric profile</h4>
+                  <p className="text-sm text-slate-600 mb-2">Percent of the marks available in each section</p>
+                  <RadarChart data={radar} size={300} />
+                </section>
+              )}
+            </>
+          )}
 
-                {/* 12TH MARKS (M / P / C / E) */}
-                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <h4 className="text-xs font-bold text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
-                      <Award className="w-4 h-4 text-blue-700" />
-                      <span>12th Standard Marks (M / P / C / E)</span>
-                    </h4>
-                    <span className="text-xs font-extrabold text-blue-900">{perc12}%</span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-2 text-xs">
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">Maths</span>
-                      <span className="text-sm font-extrabold text-slate-900">{math12}</span>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">Physics</span>
-                      <span className="text-sm font-extrabold text-slate-900">{phy12}</span>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">Chemistry</span>
-                      <span className="text-sm font-extrabold text-slate-900">{chem12}</span>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <span className="text-[10px] text-slate-500 uppercase block font-semibold">English</span>
-                      <span className="text-sm font-extrabold text-slate-900">{eng12}</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    College: {rec12?.School_or_College || 'State Junior College'} • Board: {rec12?.Board_or_University || 'State Board'}
-                  </p>
-                </div>
-
-              </div>
-
-              {/* COLLEGE CGPA & SEMESTERS LEDGER */}
-              <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                    College Academic Standing & Semesters Ledger
-                  </h4>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-500 font-semibold">Overall Cumulative CGPA:</span>
-                    <span className="text-base font-black text-blue-900 bg-blue-100 px-3 py-0.5 rounded-xl">
-                      {overallCGPA.toFixed(2)} / 10.0
-                    </span>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
-                  {[
-                    { sem: 'Sem 1', cgpa: 8.5 },
-                    { sem: 'Sem 2', cgpa: 8.7 },
-                    { sem: 'Sem 3', cgpa: 8.9 },
-                    { sem: 'Sem 4', cgpa: 9.1 },
-                    { sem: 'Sem 5', cgpa: 9.2 },
-                    { sem: 'Sem 6', cgpa: 9.4 }
-                  ].map(s => (
-                    <div key={s.sem} className="p-3 bg-white rounded-xl border border-slate-200 text-center">
-                      <span className="text-[10px] text-slate-400 font-bold uppercase block">{s.sem}</span>
-                      <span className="text-xs font-extrabold text-slate-900">{s.cgpa} CGPA</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* ENTRANCE EXAMINATIONS (JEE, BITSAT & GATE SCORE) */}
-              <div className="space-y-3">
-                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-purple-700" />
-                  <span>National Competitive Entrance Examinations</span>
-                </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                  
-                  {/* JEE Card */}
-                  <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-slate-900 text-xs">JEE Main & Advanced</span>
-                      <span className="text-[10px] bg-blue-50 text-blue-800 font-bold px-2 py-0.5 rounded-md">National</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">Score</span>
-                        <span className="font-bold text-slate-800">{jeeScore || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">%ile</span>
-                        <span className="font-bold text-blue-900">{jeePercentile ? `${jeePercentile}%` : 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">Rank</span>
-                        <span className="font-bold text-slate-800">{jeeRank ? `#${jeeRank}` : 'N/A'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* BITSAT Card */}
-                  <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-slate-900 text-xs">BITSAT</span>
-                      <span className="text-[10px] bg-indigo-50 text-indigo-800 font-bold px-2 py-0.5 rounded-md">Institute</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">Score</span>
-                        <span className="font-bold text-slate-800">{bitsatScore || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">%ile</span>
-                        <span className="font-bold text-indigo-900">{bitsatPercentile ? `${bitsatPercentile}%` : 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block uppercase">Rank</span>
-                        <span className="font-bold text-slate-800">{bitsatRank ? `#${bitsatRank}` : 'N/A'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* GATE SCORE CARD */}
-                  <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-50 to-indigo-50 border border-purple-200 shadow-sm space-y-2">
-                    <div className="flex items-center justify-between border-b border-purple-200/60 pb-2">
-                      <span className="font-extrabold text-purple-950 text-xs">GATE Score</span>
-                      <span className="text-[10px] bg-purple-200/70 text-purple-900 font-black px-2 py-0.5 rounded-md">
-                        Graduate Aptitude
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      <div>
-                        <span className="text-[10px] text-purple-700 block uppercase font-bold">Score (1000)</span>
-                        <span className="font-black text-purple-950 text-sm">{gateScore || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-purple-700 block uppercase font-bold">Percentile</span>
-                        <span className="font-black text-purple-900">{gatePercentile ? `${gatePercentile}%` : 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-purple-700 block uppercase font-bold">AIR Rank</span>
-                        <span className="font-black text-purple-950">{gateRank ? `#${gateRank}` : 'N/A'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                </div>
-              </div>
-
-              {/* AI VIDEO PROFILE STATUS */}
-              <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                    <Video className="w-4 h-4 text-blue-700" />
-                    <span>Candidate AI Video Submissions</span>
-                  </h4>
-                  <span className="text-xs font-bold text-slate-500">{videoProfiles.length} Recorded</span>
-                </div>
-                {videoProfiles.length > 0 ? (
-                  <div className="space-y-2">
-                    {videoProfiles.map(v => (
-                      <div key={v.Video_ID} className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between text-xs">
-                        <div>
-                          <p className="font-bold text-slate-900">{v.Video_Title}</p>
-                          <p className="text-[10px] text-slate-400">Duration: {v.Duration_Seconds}s • Status: {v.Review_Status}</p>
-                        </div>
-                        <a
-                          href={v.Video_URL}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-3 py-1 bg-blue-50 text-blue-900 rounded-lg font-bold text-xs hover:bg-blue-100 flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Watch</span>
-                        </a>
-                      </div>
+          {tab === 'ACADEMIC_EXAMS' && (
+            <>
+              {recordNotice && <p role="status" className="text-sm text-slate-700">{recordNotice}</p>}
+              <div className="grid md:grid-cols-2 gap-4">
+                {MARKS.map(group => {
+                  const record = academic.find(r => r.Education_Level === group.level);
+                  return (
+                    <section key={group.level} className={card}>
+                      <h4 className="font-black text-slate-900">{group.title}</h4>
+                      <p className="text-sm text-slate-600">{[record?.School_or_College, record?.Board_or_University, record?.Passing_Year].filter(Boolean).join(', ') || 'Not recorded'}</p>
+                      <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                        {group.fields.map(f => <div key={f.key}><dt className="text-slate-600">{f.label}</dt><dd className="font-bold text-slate-900">{markOf(group.level, f.key) || 'Not recorded'}</dd></div>)}
+                      </dl>
+                    </section>
+                  );
+                })}
+                <section className={card}>
+                  <h4 className="font-black text-slate-900">Entrance exams</h4>
+                  {exams.length === 0 && <p className="text-sm text-slate-600">Not recorded</p>}
+                  <ul className="mt-2 space-y-2 text-sm">
+                    {exams.map(e => (
+                      <li key={e.Examination_Name}><b>{EXAMS.find(x => x.name === e.Examination_Name)?.label || e.Examination_Name}</b>{e.Examination_Year ? ` ${e.Examination_Year}` : ''}: {EXAM_FIELDS.filter(f => asText(e[f])).map(f => `${f.toLowerCase()} ${e[f]}`).join(', ') || 'no scores recorded'}</li>
                     ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500 italic">No video submission uploaded yet.</p>
-                )}
+                  </ul>
+                </section>
               </div>
-
-            </div>
+            </>
           )}
 
-          {/* =========================================================================
-              TAB 3: ADMIN MASTER CONTROLS & TIME / ATTEMPT OVERRIDES
-              ========================================================================= */}
-          {activeTab === 'ADMIN_CONTROLS' && (
-            <form onSubmit={handleSaveAdminMaster} className="space-y-6">
-
-              {/* SECTION A: ASSESSMENT DURATION & ATTEMPT COUNT MASTER CONTROLS */}
-              <div className="p-5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-4">
-                <div className="flex items-center justify-between border-b border-purple-200 pb-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-5 h-5 text-purple-700" />
-                    <h4 className="text-xs font-black text-purple-950 uppercase tracking-wider">
-                      Assessment duration and attempts
-                    </h4>
-                  </div>
-                  <span className="text-[10px] font-bold text-purple-800 bg-purple-200/60 px-2 py-0.5 rounded-full">
-                    Administrators only
-                  </span>
+          {tab === 'ADMIN_CONTROLS' && (
+            <form onSubmit={save} className="space-y-5">
+              <section className={card}>
+                <h4 className="font-black text-slate-900">Time and attempts</h4>
+                <div className="mt-3 grid md:grid-cols-3 gap-4">
+                  {CONSOLIDATED_ASSESSMENTS.map(a => {
+                    const assignment = assignments.find(x => x.Assessment_ID === a.assessmentId);
+                    const minutes = assignment?.Duration_Minutes || ApiService.getAssessmentMaster().find(m => m.Assessment_ID === a.assessmentId)?.Duration_Minutes;
+                    return (
+                      <div key={a.assessmentId} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                        <p className="text-sm font-bold text-slate-900">{a.shortName}</p>
+                        <label className={label}>Minutes<input type="number" min={5} max={300} required {...bind(`minutes:${a.assessmentId}`, asText(minutes))} className={input} /></label>
+                        <label className={label}>Attempts allowed<input type="number" min={1} max={10} required {...bind(`allowed:${a.assessmentId}`, asText(assignment?.Attempt_Allowed || 1))} className={input} /></label>
+                        {currentAttempt(attempts, id, a.assessmentId) && resetting !== a.assessmentId && (
+                          <button type="button" onClick={() => { setResetting(a.assessmentId); setReason(''); }} className="inline-flex items-center gap-1.5 text-sm font-bold text-rose-800"><RotateCcw className="w-4 h-4" />Reset attempt</button>
+                        )}
+                        {resetting === a.assessmentId && (
+                          <div className="space-y-2">
+                            <label className={label}>Why? The current answers and score will not count.<input autoFocus value={reason} onChange={e => setReason(e.target.value)} className={input} /></label>
+                            <div className="flex gap-3 text-sm font-bold">
+                              <button type="button" disabled={reason.trim().length < 5} onClick={() => reset(a.assessmentId)} className="text-rose-800 disabled:text-slate-400">Reset</button>
+                              <button type="button" onClick={() => setResetting('')} className="text-slate-700">Cancel</button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+              </section>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                  
-                  {/* Assessment 1: Communication, English & Comprehension */}
-                  <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">1. Communication, English & Comprehension</span>
-                      <span className="text-[10px] font-mono text-slate-400">ASM_COMPREHENSION</span>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Duration (Minutes)</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="300"
-                        value={asmDurations.ASM_COMPREHENSION || 45}
-                        onChange={e => setAsmDurations({ ...asmDurations, ASM_COMPREHENSION: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Attempts Allowed</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={asmAttemptsAllowed.ASM_COMPREHENSION || 1}
-                        onChange={e => setAsmAttemptsAllowed({ ...asmAttemptsAllowed, ASM_COMPREHENSION: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleUnlockAssessment('ASM_COMPREHENSION')}
-                      className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Authorize retake</span>
-                    </button>
-                  </div>
-
-                  {/* Assessment 2: Aptitude & Reasoning */}
-                  <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">2. Aptitude & Reasoning</span>
-                      <span className="text-[10px] font-mono text-slate-400">ASM_APTITUDE</span>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Duration (Minutes)</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="300"
-                        value={asmDurations.ASM_APTITUDE || 30}
-                        onChange={e => setAsmDurations({ ...asmDurations, ASM_APTITUDE: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Attempts Allowed</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={asmAttemptsAllowed.ASM_APTITUDE || 1}
-                        onChange={e => setAsmAttemptsAllowed({ ...asmAttemptsAllowed, ASM_APTITUDE: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleUnlockAssessment('ASM_APTITUDE')}
-                      className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Authorize retake</span>
-                    </button>
-                  </div>
-
-                  {/* Assessment 3: Basic Psychometric */}
-                  <div className="bg-white p-4 rounded-xl border border-purple-100 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">3. Basic Psychometric Assessment</span>
-                      <span className="text-[10px] font-mono text-slate-400">ASM_EI_SITUATIONAL</span>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Duration (Minutes)</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="300"
-                        value={asmDurations.ASM_EI_SITUATIONAL || 30}
-                        onChange={e => setAsmDurations({ ...asmDurations, ASM_EI_SITUATIONAL: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Attempts Allowed</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={asmAttemptsAllowed.ASM_EI_SITUATIONAL || 1}
-                        onChange={e => setAsmAttemptsAllowed({ ...asmAttemptsAllowed, ASM_EI_SITUATIONAL: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleUnlockAssessment('ASM_EI_SITUATIONAL')}
-                      className="w-full py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Authorize retake</span>
-                    </button>
-                  </div>
-
+              <section className={card}>
+                <h4 className="font-black text-slate-900">Details</h4>
+                <p className="text-sm text-slate-600">Changing the contact email does not change the email used to sign in.</p>
+                <div className="mt-3 grid sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  {DETAILS.map(d => (
+                    <label key={d.key} className={label}>{d.label}<input type={d.type || 'text'} required={d.key === 'Full_Name' || d.key === 'Primary_Email'} {...bind(`detail:${d.key}`, asText(stored[d.key]))} className={input} /></label>
+                  ))}
                 </div>
+              </section>
+
+              <section className={card}>
+                <h4 className="font-black text-slate-900">Marks and entrance exams</h4>
+                <p className="text-sm text-slate-600">{recordNotice || 'Leave a field empty when the mark is not known.'}</p>
+                {loadState === 'FAILED' && <button type="button" onClick={() => void load()} className="text-sm font-bold text-blue-800">Try again</button>}
+                <fieldset disabled={loadState !== 'READY'} className="mt-3 space-y-4">
+                  {MARKS.map(group => (
+                    <div key={group.level}>
+                      <p className="text-sm font-bold text-slate-900">{group.title}</p>
+                      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                        {group.fields.map(f => <label key={f.key} className={label}>{f.label}<input type="number" step="any" min={0} max={f.max} {...bind(`mark:${group.level}:${f.key}`, markOf(group.level, f.key))} className={input} /></label>)}
+                      </div>
+                    </div>
+                  ))}
+                  {EXAMS.map(exam => (
+                    <div key={exam.name}>
+                      <p className="text-sm font-bold text-slate-900">{exam.label}</p>
+                      <div className="grid grid-cols-3 gap-3">
+                        {EXAM_FIELDS.map(f => <label key={f} className={label}>{f}<input type="number" step="any" max={f === 'Percentile' ? 100 : undefined} {...bind(`exam:${exam.name}:${f}`, examOf(exam.name, f))} className={input} /></label>)}
+                      </div>
+                    </div>
+                  ))}
+                </fieldset>
+              </section>
+
+              <div className="flex justify-end">
+                <button disabled={!hasChanges} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:bg-slate-200 disabled:text-slate-500"><Save className="w-4 h-4" />Save changes</button>
               </div>
-
-              {/* SECTION B: EDIT CANDIDATE PERSONAL & COLLEGE DATA */}
-              <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Edit candidate details
-                </h4>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Full Name</label>
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={e => setEditName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Email Address</label>
-                    <input
-                      type="email"
-                      value={editEmail}
-                      onChange={e => setEditEmail(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Mobile / WhatsApp</label>
-                    <input
-                      type="text"
-                      value={editMobile}
-                      onChange={e => setEditMobile(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">College / University</label>
-                    <input
-                      type="text"
-                      value={editCollege}
-                      onChange={e => setEditCollege(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Department</label>
-                    <input
-                      type="text"
-                      value={editDept}
-                      onChange={e => setEditDept(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">College ID Number</label>
-                    <input
-                      type="text"
-                      value={editCollegeId}
-                      onChange={e => setEditCollegeId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION C: EDIT 10TH (M/S/E), 12TH (MPCE) & CGPA */}
-              <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Edit Academic Scores: 10th (M/S/E), 12th (MPCE) & CGPA
-                </h4>
-
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">10th Maths</label>
-                    <input
-                      type="number"
-                      value={math10}
-                      onChange={e => setMath10(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">10th Science</label>
-                    <input
-                      type="number"
-                      value={sci10}
-                      onChange={e => setSci10(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">10th English</label>
-                    <input
-                      type="number"
-                      value={eng10}
-                      onChange={e => setEng10(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">10th Percentage (%)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={perc10}
-                      onChange={e => setPerc10(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-black text-blue-900"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">12th Maths</label>
-                    <input
-                      type="number"
-                      value={math12}
-                      onChange={e => setMath12(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">12th Physics</label>
-                    <input
-                      type="number"
-                      value={phy12}
-                      onChange={e => setPhy12(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">12th Chemistry</label>
-                    <input
-                      type="number"
-                      value={chem12}
-                      onChange={e => setChem12(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">12th English</label>
-                    <input
-                      type="number"
-                      value={eng12}
-                      onChange={e => setEng12(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-2">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">12th Percentage (%)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={perc12}
-                      onChange={e => setPerc12(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-black text-blue-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Overall Cumulative CGPA (10-Point)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={overallCGPA}
-                      onChange={e => setOverallCGPA(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-black text-emerald-800"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION D: EDIT ENTRANCE EXAM SCORES (JEE, BITSAT & GATE) */}
-              <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Edit Entrance Exam Scores: JEE, BITSAT & GATE Score
-                </h4>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  
-                  {/* JEE Edit */}
-                  <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-2">
-                    <span className="font-extrabold text-slate-800 block">JEE Main / Advanced</span>
-                    <input
-                      type="number"
-                      placeholder="JEE Score"
-                      value={jeeScore}
-                      onChange={e => setJeeScore(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="JEE Percentile"
-                      value={jeePercentile}
-                      onChange={e => setJeePercentile(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                    <input
-                      type="number"
-                      placeholder="JEE AIR Rank"
-                      value={jeeRank}
-                      onChange={e => setJeeRank(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                  </div>
-
-                  {/* BITSAT Edit */}
-                  <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-2">
-                    <span className="font-extrabold text-slate-800 block">BITSAT</span>
-                    <input
-                      type="number"
-                      placeholder="BITSAT Score"
-                      value={bitsatScore}
-                      onChange={e => setBitsatScore(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="BITSAT Percentile"
-                      value={bitsatPercentile}
-                      onChange={e => setBitsatPercentile(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                    <input
-                      type="number"
-                      placeholder="BITSAT Rank"
-                      value={bitsatRank}
-                      onChange={e => setBitsatRank(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-slate-300"
-                    />
-                  </div>
-
-                  {/* GATE SCORE EDIT */}
-                  <div className="p-3 bg-purple-50/70 rounded-xl border border-purple-200 space-y-2">
-                    <span className="font-extrabold text-purple-950 block">GATE Score</span>
-                    <input
-                      type="number"
-                      placeholder="GATE Score (out of 1000)"
-                      value={gateScore}
-                      onChange={e => setGateScore(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-purple-300 font-bold"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="GATE Percentile"
-                      value={gatePercentile}
-                      onChange={e => setGatePercentile(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-purple-300 font-bold"
-                    />
-                    <input
-                      type="number"
-                      placeholder="GATE All India Rank"
-                      value={gateRank}
-                      onChange={e => setGateRank(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded border border-purple-300 font-bold"
-                    />
-                  </div>
-
-                </div>
-              </div>
-
-              {/* SAVE BUTTON */}
-              <div className="flex justify-end pt-3 border-t border-slate-200">
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 transition-all"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>Save changes</span>
-                </button>
-              </div>
-
             </form>
           )}
-
         </div>
-
       </div>
     </div>
   );

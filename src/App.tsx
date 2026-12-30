@@ -9,7 +9,7 @@ import { AdminPortal } from './components/admin/AdminPortal';
 import { UserPortal } from './components/candidate/UserPortal';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { ApiService } from './services/apiService';
-import { AuthSession, Candidate, QuestionSetCode } from './types';
+import { AuthSession, QuestionSetCode } from './types';
 
 // Helper to determine if current browser URL corresponds to /admin
 const isAdminPath = (): boolean => {
@@ -39,11 +39,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('online', sendWaiting);
   }, []);
 
-  // Background sync of candidate records from Google Sheets
-  useEffect(() => {
-    ApiService.pullAllFromGas().catch(() => {});
-  }, [session]);
-
   const handleLoginSuccess = (newSession: AuthSession) => {
     const isAdmin = newSession.user.Role === 'ADMIN' || newSession.user.Role === 'SUPER_ADMIN';
     if (isAdmin !== isAdminPath()) {
@@ -65,11 +60,6 @@ export const App: React.FC = () => {
   // The signed-in role decides which portal opens. The URL never does.
   const isAdminSession = session.user.Role === 'ADMIN' || session.user.Role === 'SUPER_ADMIN';
 
-  // Find candidate profile for candidate session
-  const candidateUser: Candidate | undefined = session.candidateId
-    ? ApiService.getCandidateById(session.candidateId)
-    : undefined;
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
       
@@ -85,7 +75,7 @@ export const App: React.FC = () => {
           <AdminPortal />
         ) : (
           <UserPortal
-            candidate={candidateUser}
+            candidateId={session.candidateId}
             routeSetCode={getAssessmentRouteSet()}
           />
         )}

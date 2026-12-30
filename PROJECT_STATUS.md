@@ -3,30 +3,49 @@
 Read this file before resuming work. Update it after each phase.
 This repository is public: never write passwords, keys or exploit details here.
 
-Last updated: 2026-12-16
+Last updated: 2026-12-29
 
 | Phase | Scope | Status |
 |---|---|---|
 | P1 | Repository analysis and plan | Done |
 | P2 | Candidate portal cleanup, UI spelling | Done |
-| P3 | Assessment structure, Sets A/B/C | Not started |
-| P4 | Database and batch management | UI drafted in uncommitted changes, no backend |
-| P5 | Secure access and examination engine | Not started |
-| P6 | Admin dashboard and evaluation | Partly drafted in uncommitted changes |
-| P7 | Question bank, validation, constraints | Not started |
-| P8 | Functional, security and load testing | Not started |
+| P3 | Assessment structure, Sets A/B/C | Options are shuffled. New questions still needed (F5, F6, F23) |
+| P4 | Database and batch management | Deployed 2026-12-29 |
+| P5 | Secure access and examination engine | Autosave, offline retry and server time checks done. Scoring still in the browser (F12) |
+| P6 | Admin dashboard and evaluation | Deployed 2026-12-29 |
+| P7 | Question bank, validation, constraints | Deployed 2026-12-29. No version history |
+| P8 | Functional, security and load testing | Functional tests done. Load test not started |
 | P9 | Deployment and pilot (first batch of 20) | Not started |
 
-Do not deploy the current working tree: see finding F1.
+Deploy the Apps Script first and the web app second: see `PSYCHOMETRIC_APPS_SCRIPT/DEPLOYMENT_GUIDE.md`.
 
 Commands: `npm test` runs the tests. `npx vite --mode isolated --port 3100` runs the app without reaching the live Google Sheet.
+
+## Update of 2026-12-29 (Apps Script 6.0.0)
+
+Sections 1 to 5 describe the state of 2026-12-16. This section says what changed since. Both logins are unchanged by this work.
+
+| Finding | Now |
+|---|---|
+| F1, F14 | Fixed. Sets, batches, batch members and question edits are stored in the Google Sheet |
+| F3 | Fixed for candidates. Each attempt has its own option order; the stored answer keeps the author's letter |
+| F13 | Fixed. IDs no longer depend on the number of rows |
+| F15 | Batches are validated, and unfinished papers give a warning. The laboratory name is kept |
+| F16 | Reduced with `EMAIL_ALERT_MODE` |
+| F17 | Fixed. The PDF report and the details window show stored values only |
+| F20 | Fixed. Candidates receive only their own records |
+| F5, F6, F7, F8 | Open. They need new questions. The admin portal now shows F5 and F8 per paper |
+| F12 | Partly open. The server checks the time window, the time limit and the attempts. Scoring and the answer key are still in the browser |
+| F23 (new) | Open. All 30 aptitude questions of Set C are placeholder text. Do not use Set C |
+
+New tabs differ from section 4: `DB_17_Assessment_Sets`, `DB_18_Batches`, `DB_19_Batch_Candidates`, `DB_20_Answer_Drafts`.
 
 ## 1. How the app works today
 
 - Frontend: React 18, Vite, TypeScript, Tailwind. Hosted on Vercel as static files with no server code.
 - Data layer: `src/services/apiService.ts`. Every read and write uses the browser's `localStorage`. Writes are then sent to Apps Script in `no-cors` mode, so the app never sees whether they worked.
 - Backend: `PSYCHOMETRIC_APPS_SCRIPT/AllInOneCode.gs` over one Google Sheet. The other `.gs` files are older split versions of the same code.
-- Deployed backend is v5.1.0. The repository has v5.3.0. Apps Script is deployed by hand.
+- On 2026-12-16 the deployed backend was v5.1.0. Since 2026-12-29 it is v6.0.0 (deployment version 8). Apps Script is deployed by hand.
 - Live data on 2026-12-16: 5 candidates (2 rows repeat an email already used), 3 assignments, 1 completed attempt with no set recorded, 0 questions.
 - Tests: `tests/*.test.mjs`, run with `npm test`.
 
@@ -128,5 +147,6 @@ Publishing is blocked for any set that still contains F3 or F5 defects.
 
 | Phase | Files modified | Database changes | Tests |
 |---|---|---|---|
+| 2026-12-29 | `AllInOneCode.gs`, `api/central.js`, `apiService.ts`, `scoringEngine.ts`, `reportGenerator.ts`, admin, recruiter and candidate screens. New: `src/utils/`, `AssessmentSets.tsx`, `EvaluationView.tsx`, `LiveMonitor.tsx`, `ResultsAnalysis.tsx`, three test files | Four new tabs, new columns | 39 of 39 tests passed; type-check and build passed; both portals checked in a browser against an in-memory server |
 | P2 | `index.html`, `package.json` (test command), `App.tsx`, `Header.tsx`, `AuthScreen.tsx`, `UserPortal.tsx`, `PsychometricTestStation.tsx`, `AdminPortal.tsx`, `QuestionBankManager.tsx`, `CandidateDetailModal.tsx`, `RecruiterDashboard.tsx`, `initialSeedData.ts`, `apiService.ts`, `types/index.ts`. New: `tests/candidate-dashboard.test.mjs`, `.env.isolated`, `.claude/launch.json` | None | 14 of 14 tests passed; type-check and build passed; full candidate attempt, refresh, submission, timed auto-submission and all admin tabs checked in a browser at 375 px and 1280 px |
 | P1 | `PROJECT_STATUS.md` (new) | None | Type-check passed; production build passed; isolated checks for F2, F3, F11, F13; read-only live checks |

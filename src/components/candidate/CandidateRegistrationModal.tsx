@@ -95,19 +95,6 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
     }
   };
 
-  const handleFileUploadMock = (field: string, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 5 * 1024 * 1024) {
-        alert('File size exceeds the 5MB campus upload limit.');
-        return;
-      }
-      // Generate object URL for preview/Drive simulation
-      const url = URL.createObjectURL(file);
-      setFormData(prev => ({ ...prev, [field]: url }));
-    }
-  };
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -258,7 +245,7 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
             { id: 'EDUCATION', label: '2. College & Degree', icon: <GraduationCap className="w-3.5 h-3.5" /> },
             { id: 'ACTIVITIES', label: '3. Activities & NCC', icon: <Award className="w-3.5 h-3.5" /> },
             { id: 'ENTRANCE', label: '4. Entrance Exams', icon: <BookOpen className="w-3.5 h-3.5" /> },
-            { id: 'DOCUMENTS', label: '5. Document Uploads', icon: <UploadCloud className="w-3.5 h-3.5" /> }
+            { id: 'DOCUMENTS', label: '5. Document Links', icon: <UploadCloud className="w-3.5 h-3.5" /> }
           ].map(t => (
             <button
               key={t.id}
@@ -383,7 +370,7 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Candidate Photo URL (or upload in Step 5)</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Link to the candidate photo</label>
                   <input
                     type="url"
                     value={formData.Photograph_URL}
@@ -635,52 +622,52 @@ export const CandidateRegistrationModal: React.FC<CandidateRegistrationModalProp
           {/* TAB 5: DOCUMENT UPLOADS */}
           {activeTab === 'DOCUMENTS' && (
             <div className="space-y-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Document Uploads & Verification</h3>
-              <p className="text-xs text-slate-500">Upload PDF or Image files (Max 5MB each). Files will be securely archived in the institutional cloud repository.</p>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Document links</h3>
+              <p className="text-xs text-slate-500">Files are not stored in this app. Put them in Google Drive, for example, and paste the links here.</p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="border border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/50">
                   <label className="block text-xs font-bold text-slate-800 mb-1">College ID Card Photo</label>
                   <input
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={e => handleFileUploadMock('College_ID_URL', e)}
-                    className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                    type="url"
+                    placeholder="https://"
+                    value={formData.College_ID_URL}
+                    onChange={e => setFormData({ ...formData, College_ID_URL: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
                   />
-                  {formData.College_ID_URL && <p className="text-[11px] text-emerald-600 mt-1">✓ File selected</p>}
                 </div>
 
                 <div className="border border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/50">
                   <label className="block text-xs font-bold text-slate-800 mb-1">Candidate Photograph</label>
                   <input
-                    type="file"
-                    accept="image/*"
-                    onChange={e => handleFileUploadMock('Photograph_URL', e)}
-                    className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                    type="url"
+                    placeholder="https://"
+                    value={formData.Photograph_URL}
+                    onChange={e => setFormData({ ...formData, Photograph_URL: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
                   />
-                  {formData.Photograph_URL && <p className="text-[11px] text-emerald-600 mt-1">✓ Photograph selected</p>}
                 </div>
 
                 <div className="border border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/50">
                   <label className="block text-xs font-bold text-slate-800 mb-1">Resume / CV (PDF)</label>
                   <input
-                    type="file"
-                    accept=".pdf,.doc,.docx"
-                    onChange={e => handleFileUploadMock('Resume_URL', e)}
-                    className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                    type="url"
+                    placeholder="https://"
+                    value={formData.Resume_URL}
+                    onChange={e => setFormData({ ...formData, Resume_URL: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
                   />
-                  {formData.Resume_URL && <p className="text-[11px] text-emerald-600 mt-1">✓ Resume selected</p>}
                 </div>
 
                 <div className="border border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/50">
                   <label className="block text-xs font-bold text-slate-800 mb-1">Academic Certificates / Scorecards</label>
                   <input
-                    type="file"
-                    accept=".pdf,image/*"
-                    onChange={e => handleFileUploadMock('Certificates_URL', e)}
-                    className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                    type="url"
+                    placeholder="https://"
+                    value={formData.Certificates_URL}
+                    onChange={e => setFormData({ ...formData, Certificates_URL: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
                   />
-                  {formData.Certificates_URL && <p className="text-[11px] text-emerald-600 mt-1">✓ Certificates selected</p>}
                 </div>
               </div>
 

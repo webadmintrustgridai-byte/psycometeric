@@ -3,14 +3,11 @@
  * RecruiterDashboard.tsx - Candidate Management, Lab Scheduling & 10 Metric Analytics
  */
 
-import React, { useState, useEffect } from 'react';
-import {
-  Candidate,
-  AssessmentMaster,
-  AssessmentAssignment,
-  AssessmentAttempt
-} from '../../types';
-import { ApiService } from '../../services/apiService';
+import React, { useState } from 'react';
+import { Candidate, CONSOLIDATED_ASSESSMENTS, formatSetLabel } from '../../types';
+import { ApiService, indiaToday } from '../../services/apiService';
+import { currentAttempt, isFinished, percentOf } from '../../utils/attempts';
+import { downloadCsv } from '../../utils/csv';
 import { CandidateRegistrationModal } from '../candidate/CandidateRegistrationModal';
 import { CandidateDetailModal } from './CandidateDetailModal';
 import {
@@ -38,15 +35,22 @@ import {
 } from 'lucide-react';
 
 interface RecruiterDashboardProps {
+  /** Changes whenever the stored data changed. */
+  revision: number;
+  isSyncing: boolean;
+  onSync: () => Promise<void>;
+  onChange: () => void;
   onOpenCandidateDrawer: (candidate: Candidate) => void;
 }
 
 export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
-  onOpenCandidateDrawer
+  isSyncing,
+  onSync,
+  onChange
 }) => {
-  const [candidates, setCandidates] = useState<Candidate[]>(() => ApiService.getCandidates());
-  const [assignments, setAssignments] = useState<AssessmentAssignment[]>(() => ApiService.getAssignments());
-  const [attempts, setAttempts] = useState<AssessmentAttempt[]>(() => ApiService.getAttempts());
+  const candidates = ApiService.getCandidates();
+  const assignments = ApiService.getAssignments();
+  const attempts = ApiService.getAttempts();
   const assessmentMaster = ApiService.getAssessmentMaster();
 
   // Search & Filter State
@@ -65,27 +69,27 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
 
   // Scheduling Form
   const [schedAssessmentId, setSchedAssessmentId] = useState('ASM_APTITUDE');
-  const [schedDate, setSchedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [schedDate, setSchedDate] = useState(indiaToday);
   const [schedTime, setSchedTime] = useState('10:00');
   const [schedDuration, setSchedDuration] = useState(30);
 
   // Retake Form
   const [retakeAssessmentId, setRetakeAssessmentId] = useState('ASM_APTITUDE');
-  const [retakeReason, setRetakeReason] = useState('Supervised campus network reconnection authorized by coordinator.');
+  const [retakeReason, setRetakeReason] = useState('');
 
   // Live Assessment Controller State
-  const [liveStates, setLiveStates] = useState<Record<string, boolean>>(() => ApiService.getAssessmentLiveState());
+  const liveStates = ApiService.getAssessmentLiveState();
 
   const handleToggleAssessmentLive = (asmId: string) => {
     const isCurrentlyLive = liveStates[asmId] === true;
     const nextState = !isCurrentlyLive;
-    const updated = ApiService.setAssessmentLiveState(asmId, nextState);
-    setLiveStates({ ...updated });
+    ApiService.setAssessmentLiveState(asmId, nextState);
+    onChange();
   };
 
   const handleToggleAllAssessments = (enable: boolean) => {
-    const updated = ApiService.setAllAssessmentsLive(enable);
-    setLiveStates({ ...updated });
+    ApiService.setAllAssessmentsLive(enable);
+    onChange();
   };
 
   // ==========================================
@@ -98,18 +102,17 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
 
   const scheduledAssignments = assignments.filter(a => a.Assignment_Status === 'SCHEDULED').length;
   const inProgressAttempts = attempts.filter(a => a.Attempt_Status === 'IN_PROGRESS').length;
-  const completedAttempts = attempts.filter(a => a.Attempt_Status === 'COMPLETED');
+  const completedAttempts = attempts.filter(isFinished);
   const assessmentsCompletedCount = completedAttempts.length;
 
   // Candidates yet to complete all 3 assessments
   const candidatesYetToComplete = candidates.filter(c => {
-    const cCompleted = completedAttempts.filter(a => a.Candidate_ID === c.Candidate_ID).length;
-    return cCompleted < 3;
+    return CONSOLIDATED_ASSESSMENTS.some(a => !isFinished(currentAttempt(attempts, c.Candidate_ID, a.assessmentId)));
   }).length;
 
-  const totalScoreSum = completedAttempts.reduce((acc, curr) => acc + curr.Score, 0);
-  const averageScore = completedAttempts.length > 0 ? (totalScoreSum / completedAttempts.length).toFixed(1) : 'N/A';
-  const highestScore = completedAttempts.length > 0 ? Math.max(...completedAttempts.map(a => a.Score)) : 'N/A';
+  const percents = completedAttempts.map(percentOf);
+  const averageScore = percents.length > 0 ? `${Math.round(percents.reduce((a, b) => a + b, 0) / percents.length)}%` : '-';
+  const highestScore = percents.length > 0 ? `${Math.max(...percents)}%` : '-';
 
   // Available unique filters
   const uniqueColleges = Array.from(new Set(candidates.map(c => c.College_Name).filter(Boolean)));
@@ -120,7 +123,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
   const filteredCandidates = candidates.filter(c => {
     const matchesSearch =
       c.Full_Name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.Primary_Email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.Primary_Email || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       (c.Candidate_ID && c.Candidate_ID.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (c.College_ID_Number && c.College_ID_Number.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (c.College_Name && c.College_Name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -134,13 +137,13 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
   });
 
   const handleApprove = (c: Candidate) => {
-    const updated = ApiService.approveRegistration(c.Candidate_ID, 'USR_ADMIN_001');
-    setCandidates(candidates.map(cand => cand.Candidate_ID === c.Candidate_ID ? updated : cand));
+    ApiService.approveRegistration(c.Candidate_ID, 'USR_ADMIN_001');
+    onChange();
   };
 
   const handleReject = (c: Candidate) => {
-    const updated = ApiService.rejectRegistration(c.Candidate_ID, 'USR_ADMIN_001');
-    setCandidates(candidates.map(cand => cand.Candidate_ID === c.Candidate_ID ? updated : cand));
+    ApiService.rejectRegistration(c.Candidate_ID, 'USR_ADMIN_001');
+    onChange();
   };
 
   const handleScheduleSubmit = (e: React.FormEvent) => {
@@ -156,7 +159,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
       adminId: 'USR_ADMIN_001'
     });
 
-    setAssignments(ApiService.getAssignments());
+    onChange();
     setScheduleModalCandidate(null);
     alert(`Assessment scheduled for ${scheduleModalCandidate.Full_Name} on ${schedDate} at ${schedTime}.`);
   };
@@ -172,73 +175,38 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
       retakeReason
     );
 
-    setAssignments(ApiService.getAssignments());
+    onChange();
     setRetakeModalCandidate(null);
     alert(`Retake authorized for ${retakeModalCandidate.Full_Name}. Reason recorded in audit log.`);
   };
 
   const handleClearAllRecords = () => {
-    if (window.confirm('Permanently delete all candidate records, attempts and responses? This cannot be undone. Questions are not affected.')) {
+    // Typing the word prevents deleting everything with one wrong click.
+    if (window.prompt('This permanently deletes all candidates, attempts and answers, also in the Google Sheet. It cannot be undone. Questions and batches stay.\n\nType DELETE to continue.') === 'DELETE') {
       ApiService.clearAllCandidateRecords('ADM_001');
-      setCandidates([]);
+      onChange();
       alert('All candidate records have been deleted.');
     }
   };
 
-  const handleExportCsv = () => {
-    const headers = ['Candidate_ID', 'Full_Name', 'Email', 'College', 'Department', 'Semester', 'Status', 'Aptitude_Score', 'Comprehension_Score', 'EI_Score'];
-    const rows = candidates.map(c => {
-      const apt = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_APTITUDE')?.Score ?? 'N/A';
-      const cmp = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_COMPREHENSION')?.Score ?? 'N/A';
-      const ei = attempts.find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_EI_SITUATIONAL')?.Score ?? 'N/A';
-      return [
-        c.Candidate_ID,
-        `"${c.Full_Name}"`,
-        c.Primary_Email,
-        `"${c.College_Name}"`,
-        `"${c.Department}"`,
-        c.Current_Semester,
-        c.Registration_Status,
-        apt,
-        cmp,
-        ei
-      ].join(',');
-    });
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `trustgrid_candidates_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const [isSyncing, setIsSyncing] = useState(false);
-
-  const handleSyncFromGas = async () => {
-    setIsSyncing(true);
-    try {
-      await ApiService.pullAllFromGas();
-      setCandidates(ApiService.getCandidates());
-      setAssignments(ApiService.getAssignments());
-      setAttempts(ApiService.getAttempts());
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  useEffect(() => {
-    handleSyncFromGas();
-  }, []);
+  const handleExportCsv = () => downloadCsv('candidates', [
+    ['Candidate_ID', 'Full_Name', 'Email', 'Mobile', 'College', 'Department', 'Semester', 'Status', 'Set', ...CONSOLIDATED_ASSESSMENTS.map(a => `${a.shortName} score`)],
+    ...filteredCandidates.map(c => [
+      c.Candidate_ID, c.Full_Name, c.Primary_Email, c.Mobile_Number, c.College_Name, c.Department, c.Current_Semester, c.Registration_Status,
+      formatSetLabel(ApiService.getCandidateAssignedSet(c.Candidate_ID)),
+      ...CONSOLIDATED_ASSESSMENTS.map(a => {
+        const attempt = currentAttempt(attempts, c.Candidate_ID, a.assessmentId);
+        return attempt && isFinished(attempt) ? attempt.Score : '';
+      })
+    ])
+  ]);
 
   return (
     <div className="space-y-6">
 
       {/* 10 DASHBOARD STATISTIC CARDS (PART 13 REQUIREMENT) */}
       <div>
-        <h2 className="text-sm font-extrabold text-slate-800 uppercase tracking-wider mb-3">Campus Assessment Telemetry</h2>
+        <h2 className="text-sm font-extrabold text-slate-800 uppercase tracking-wider mb-3">Overview</h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-400 uppercase block">Total Candidates</span>
@@ -279,7 +247,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-emerald-600 uppercase block">Completed Tests</span>
             <span className="text-2xl font-black text-emerald-800 mt-1 block">{assessmentsCompletedCount}</span>
-            <span className="text-[10px] text-emerald-600">30 Qs / 30 M scored</span>
+            <span className="text-[10px] text-emerald-600">Submitted tests</span>
           </div>
 
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
@@ -290,14 +258,14 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
 
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-blue-900 uppercase block">Average Score</span>
-            <span className="text-2xl font-black text-blue-950 mt-1 block">{averageScore} / 30</span>
+            <span className="text-2xl font-black text-blue-950 mt-1 block">{averageScore}</span>
             <span className="text-[10px] text-slate-400">Across completed tests</span>
           </div>
 
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-emerald-700 uppercase block">Highest Score</span>
-            <span className="text-2xl font-black text-emerald-700 mt-1 block">{highestScore} / 30</span>
-            <span className="text-[10px] text-emerald-600">Top candidate benchmark</span>
+            <span className="text-2xl font-black text-emerald-700 mt-1 block">{highestScore}</span>
+            <span className="text-[10px] text-emerald-600">Best submitted test</span>
           </div>
         </div>
       </div>
@@ -317,7 +285,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Start or stop assessments here. Once started, all candidates can immediately access and attend the assessment without individual approvals.
+                Open or close each assessment for everyone. Candidates also need a batch whose time window is open.
               </p>
             </div>
           </div>
@@ -361,7 +329,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}>
                       <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-950 animate-ping' : 'bg-slate-500'}`} />
-                      <span>{isLive ? 'LIVE • OPEN TO ALL' : 'STOPPED / CLOSED'}</span>
+                      <span>{isLive ? 'OPEN' : 'CLOSED'}</span>
                     </span>
                     <span className="text-[11px] font-mono text-slate-400">
                       {asm.Duration_Minutes} Mins • 30 Qs
@@ -373,16 +341,16 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                   </h3>
                   <p className="text-[11px] text-slate-300">
                     {asm.Assessment_Type === 'APTITUDE'
-                      ? 'CAT-standard quantitative, logical & verbal reasoning'
+                      ? 'Quantitative and logical reasoning'
                       : asm.Assessment_Type === 'COMPREHENSION'
-                      ? '3 reading passages with 1500–3000 words & 10 questions each'
-                      : 'Emotional intelligence & situational workplace judgment'}
+                      ? 'Three reading passages with 10 questions each'
+                      : 'Emotional intelligence and situational judgement'}
                   </p>
                 </div>
 
                 <div className="pt-3 mt-3 border-t border-white/10 flex items-center justify-between">
                   <span className="text-[10px] text-slate-400">
-                    {isLive ? 'Candidates can start now' : 'Candidates see: Waiting for Admin'}
+                    {isLive ? 'Open during each batch window' : 'Closed for every batch'}
                   </span>
                   <button
                     onClick={() => handleToggleAssessmentLive(asm.Assessment_ID)}
@@ -422,7 +390,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
             </button>
 
             <button
-              onClick={handleSyncFromGas}
+              onClick={() => void onSync()}
               disabled={isSyncing}
               className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors border border-emerald-200"
               title="Pull latest candidate registrations and test attempts from Google Sheets"
@@ -515,30 +483,21 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                 <th className="py-3 px-6">Candidate Details</th>
                 <th className="py-3 px-4">College & Department</th>
                 <th className="py-3 px-4">Reg Status</th>
-                <th className="py-3 px-4">Assessments Status (Score / 30)</th>
+                <th className="py-3 px-4">Assessments</th>
                 <th className="py-3 px-6 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredCandidates.length > 0 ? (
                 filteredCandidates.map(c => {
-                  const apt = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_APTITUDE' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
-                  const cmp = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_COMPREHENSION' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
-                  const ei = [...attempts].reverse().find(a => a.Candidate_ID === c.Candidate_ID && a.Assessment_ID === 'ASM_EI_SITUATIONAL' && (a.Attempt_Status === 'COMPLETED' || a.Attempt_Status === 'TIME_EXPIRED'));
-
                   return (
                     <tr key={c.Candidate_ID} className="hover:bg-slate-50/80 transition-colors">
                       {/* Name & ID */}
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={c.Photograph_URL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250'}
-                            alt={c.Full_Name}
-                            className="w-10 h-10 rounded-xl object-cover border border-slate-200"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=250';
-                            }}
-                          />
+                          <span aria-hidden="true" className="w-10 h-10 rounded-xl bg-blue-900 text-white font-bold text-sm flex items-center justify-center flex-shrink-0">
+                            {c.Full_Name.split(/\s+/).map(word => word[0]).slice(0, 2).join('').toUpperCase()}
+                          </span>
                           <div>
                             <span className="font-extrabold text-slate-900 block">{c.Full_Name}</span>
                             <span className="text-[11px] text-slate-400 block font-mono">{c.Candidate_ID} • {c.Primary_Email}</span>
@@ -561,7 +520,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                               ? 'bg-rose-50 text-rose-800 border border-rose-200'
                               : 'bg-amber-50 text-amber-800 border border-amber-200'
                             }`}>
-                            {c.Registration_Status.replace(/_/g, ' ')}
+                            {(c.Registration_Status || 'APPROVED').replace(/_/g, ' ')}
                           </span>
 
                           {c.Registration_Status === 'PENDING_APPROVAL' && (
@@ -588,20 +547,15 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                       {/* 3 Assessments Status / Score Badges */}
                       <td className="py-4 px-4">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${cmp ? 'bg-indigo-50 text-indigo-900 border border-indigo-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 1 – Communication, English & Comprehension">
-                            A1: {cmp ? `${cmp.Score}/30${cmp.Set_Code ? ` (${cmp.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
-                          </span>
-
-                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${apt ? 'bg-blue-50 text-blue-900 border border-blue-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 2 – Aptitude & Reasoning">
-                            A2: {apt ? `${apt.Score}/30${apt.Set_Code ? ` (${apt.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
-                          </span>
-
-                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${ei ? 'bg-purple-50 text-purple-900 border border-purple-200' : 'bg-slate-100 text-slate-500'
-                            }`} title="Assessment 3 – Basic Psychometric Assessment">
-                            A3: {ei ? `${ei.Score}/30${ei.Set_Code ? ` (${ei.Set_Code.replace('_', ' ')})` : ''}` : 'Pending'}
-                          </span>
+                          {CONSOLIDATED_ASSESSMENTS.map(a => {
+                            const attempt = currentAttempt(attempts, c.Candidate_ID, a.assessmentId);
+                            const isDone = attempt && isFinished(attempt);
+                            return (
+                              <span key={a.assessmentId} title={a.name} className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${isDone ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                A{a.order}: {isDone ? `${attempt.Score}/${attempt.Total_Marks}` : attempt ? 'In progress' : 'Pending'}
+                              </span>
+                            );
+                          })}
                         </div>
                       </td>
 
@@ -667,9 +621,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
       <CandidateRegistrationModal
         isOpen={isRegisterModalOpen}
         onClose={() => setIsRegisterModalOpen(false)}
-        onSuccess={(newCandidate) => {
-          setCandidates([newCandidate, ...candidates]);
-        }}
+        onSuccess={onChange}
       />
 
       {/* MODAL 2: CANDIDATE DETAIL DRAWER & ADMIN MASTER CONTROLS */}
@@ -679,9 +631,7 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
           isOpen={Boolean(selectedCandidate)}
           initialTab={detailModalTab}
           onClose={() => setSelectedCandidate(null)}
-          onCandidateUpdated={() => {
-            setCandidates(ApiService.getCandidates());
-          }}
+          onCandidateUpdated={onChange}
         />
       )}
 
@@ -700,6 +650,9 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
             </div>
 
             <form onSubmit={handleScheduleSubmit} className="space-y-4">
+              <p className="text-xs text-slate-700 bg-blue-50 border border-blue-200 rounded-xl p-3">
+                Candidates can start only during the time window of their batch. The date and time here are a note. The duration applies to this candidate.
+              </p>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Select Assessment</label>
                 <select
@@ -739,8 +692,8 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
                   <label className="block text-xs font-bold text-slate-700 mb-1">Duration (Mins)</label>
                   <input
                     type="number"
-                    min="15"
-                    max="120"
+                    min="5"
+                    max="300"
                     value={schedDuration}
                     onChange={e => setSchedDuration(Number(e.target.value))}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-semibold"

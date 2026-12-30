@@ -17,6 +17,7 @@ export interface AssessmentCalculationResult {
     totalQuestions: number;
     correctAnswers: number;
     score: number;
+    totalMarks: number;
   }[];
   traitScores: ScoreRecord[];
   strengths: string[];
@@ -35,16 +36,19 @@ export const ScoringEngine = {
     responses: Record<string, { selectedAnswer?: 'A' | 'B' | 'C' | 'D' | ''; timeTakenSeconds?: number }>
   ): AssessmentCalculationResult {
     let totalScore = 0;
-    const totalPossible = questions.length; // 30 questions = 30 marks
+    // A psychometric question is always worth one mark.
+    const marksOf = (q: QuestionBankItem) => (assessmentId === 'ASM_EI_SITUATIONAL' ? 1 : q.Marks || 1);
+    const totalPossible = questions.reduce((sum, q) => sum + marksOf(q), 0);
 
-    const sectionMap: Record<string, { total: number; correct: number; score: number }> = {};
+    const sectionMap: Record<string, { total: number; marks: number; correct: number; score: number }> = {};
 
     for (const q of questions) {
       const section = q.Section_Name || 'General';
       if (!sectionMap[section]) {
-        sectionMap[section] = { total: 0, correct: 0, score: 0 };
+        sectionMap[section] = { total: 0, marks: 0, correct: 0, score: 0 };
       }
       sectionMap[section].total += 1;
+      sectionMap[section].marks += marksOf(q);
 
       const resp = responses[q.Question_ID];
       const selected = resp?.selectedAnswer;
@@ -83,12 +87,13 @@ export const ScoringEngine = {
       sectionName,
       totalQuestions: stats.total,
       correctAnswers: stats.correct,
-      score: Math.round(stats.score * 10) / 10
+      score: Math.round(stats.score * 10) / 10,
+      totalMarks: stats.marks
     }));
 
     // Generate behavioral trait scores / STEN for campus decision support
     const traitScores: ScoreRecord[] = sectionResults.map(s => {
-      const pct = s.totalQuestions > 0 ? Math.round((s.score / s.totalQuestions) * 100) : 50;
+      const pct = s.totalMarks > 0 ? Math.round((s.score / s.totalMarks) * 100) : 0;
       const sten = Math.min(10, Math.max(1, Math.round((pct / 100) * 9 + 1)));
       return {
         Score_ID: `SCR_${Math.random().toString(36).substr(2, 8).toUpperCase()}`,

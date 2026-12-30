@@ -15,7 +15,7 @@ globalThis.fetch=async()=>({ok:true,json:async()=>({success:true,data:[]})});
 console.log=()=>{};
 let n=0; const load=async ls=>{globalThis.localStorage=ls;globalThis.window={localStorage:ls,location:{pathname:'/'}};return(await import(pathToFileURL(bundle).href+'?t='+(n++))).ApiService};
 const t=(name,fn)=>test(name,fn);
-const pad=x=>String(x).padStart(2,'0');const d=o=>{const x=new Date(Date.now()+o*864e5);return`${x.getFullYear()}-${pad(x.getMonth()+1)}-${pad(x.getDate())}`};
+const pad=x=>String(x).padStart(2,'0');const d=o=>new Date(Date.now()+5.5*36e5+o*864e5).toISOString().slice(0,10);
 const ls=browser(); let A=await load(ls);
 const mk=e=>A.createCandidate({Full_Name:'T '+e,Primary_Email:e+'@example.test'}).Candidate_ID;
 const b=(name,o,extra={})=>A.createBatch({Batch_Name:name,Laboratory_Name:'',Maximum_Capacity:20,Set_Code:'SET_B',Assessment_Date:d(o),Start_Time:'00:00',End_Time:'23:59',Status:'ACTIVE',...extra});
