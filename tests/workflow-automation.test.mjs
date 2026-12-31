@@ -142,7 +142,7 @@ test('invitations: prepared, approved, processed in test mode, and nobody receiv
   const result = await admin.AgentTasks.prepareMessages('INVITATION', batch.Batch_ID, [one, two, three], settings);
   assert.deepEqual(result.map(r => r.status), ['PREPARED', 'PREPARED', 'SKIPPED']);
   const [message] = rows('DB_25_Communications');
-  for (const part of ['Person 1', 'Morning', 'https://test.example/assessment/set-b', '30 minutes', 'help@example.test', '23:59', 'Forgot password']) assert.ok(message.Body.includes(part), part);
+  for (const part of ['Person 1', 'Morning', 'https://test.example/assessment/set-b', '30 minutes', 'help@example.test', '23:59', 'do not know your password, ask us']) assert.ok(message.Body.includes(part), part);
   assert.ok(!message.Body.includes('{{'));
   const ids = rows('DB_25_Communications').map(r => r.Message_ID);
   assert.deepEqual((await send({ action: 'sendMessages', messageIds: ids })).data.counts.TEST_NOT_SENT, 0, 'approval comes first');

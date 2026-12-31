@@ -28,7 +28,7 @@ Closes: {{end}}
 Link: {{link}}
 
 How to sign in
-Open the link and sign in with this email address and your password. If you do not know your password, choose "Forgot password" on the sign-in page.
+Open the link and sign in with this email address and your password. If you do not know your password, ask us. The contact details are at the end of this message.
 
 Your assessments
 {{assessments}}
