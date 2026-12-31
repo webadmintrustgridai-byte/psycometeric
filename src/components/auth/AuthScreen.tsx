@@ -135,7 +135,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             <img
               src="/trustgrid-logo.png"
               alt="TRUSTGRID.AI Logo"
-              className="h-12 w-auto object-contain drop-shadow-md brightness-110"
+              className="h-16 w-auto object-contain bg-white rounded-xl p-2"
               onError={e => {
                 (e.target as HTMLElement).style.display = 'none';
               }}

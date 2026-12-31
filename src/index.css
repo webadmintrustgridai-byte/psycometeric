@@ -8,6 +8,11 @@
   }
 }
 
+/* A dialog covers the whole screen, also inside a container that spaces its children. */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
+
 /* Custom scrollbars for clean dashboards */
 ::-webkit-scrollbar {
   width: 6px;
