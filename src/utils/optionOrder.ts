@@ -7,7 +7,7 @@ export const OPTION_KEYS: OptionKey[] = ['A', 'B', 'C', 'D'];
 const REFERS_TO_OTHERS = /\b(all|none|both|neither|any) of (the above|these)\b|\bthe above\b|\boptions? \(?[A-D]\)?(?![\w'])|\bboth \(?[A-D]\)? and \(?[A-D]\)?(?![\w'])/i;
 
 /** FNV-1a with a final mix, so that similar IDs give unrelated numbers. */
-function hash(text: string): number {
+export function hash(text: string): number {
   let value = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 0x01000193);
   value = Math.imul(value ^ (value >>> 16), 0x85ebca6b);

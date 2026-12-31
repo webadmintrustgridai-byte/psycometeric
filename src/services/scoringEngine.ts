@@ -64,7 +64,7 @@ export const ScoringEngine = {
           if (weight >= 4) {
             sectionMap[section].correct += 1;
           }
-        } else if (selected === q.Correct_Answer) {
+        } else if (selected && selected === q.Correct_Answer) {
           sectionMap[section].score += 1;
           sectionMap[section].correct += 1;
           totalScore += 1;

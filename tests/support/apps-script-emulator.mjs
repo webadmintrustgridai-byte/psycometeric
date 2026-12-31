@@ -79,7 +79,7 @@ export function loadScript({ properties = {}, now } = {}) {
   };
   const context = vm.createContext({
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties[key] ?? null }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties[key] ?? null, setProperty: (key, value) => { properties[key] = value; } }) },
     CacheService: { getScriptCache: () => ({ get: key => cache.get(key) ?? null, put: (key, value) => cache.set(key, value) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
     ContentService: {
@@ -90,6 +90,7 @@ export function loadScript({ properties = {}, now } = {}) {
     Logger: { log() {} },
     Utilities: {
       Charset: { UTF_8: 'UTF-8' },
+      getUuid: () => crypto.randomUUID(),
       computeHmacSha256Signature: (value, key) => [...crypto.createHmac('sha256', key).update(value).digest()].map(b => (b > 127 ? b - 256 : b)),
       formatDate: (date, zone, pattern) => {
         const india = new Date(date.getTime() + 5.5 * 3600_000).toISOString();

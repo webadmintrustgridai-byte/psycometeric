@@ -1,13 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ApiService } from '../../services/apiService';
-import { QuestionSetCode } from '../../types';
+import { AutomationService } from '../../services/automationService';
+import { AssessmentSet, QuestionSetCode } from '../../types';
 import { checkSet } from '../../utils/questionChecks';
-import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { readConfig, selectPaper } from '../../utils/setConfig';
+import { SetSettings } from './SetSettings';
+import { AlertTriangle, CheckCircle2, Settings2, XCircle } from 'lucide-react';
 
 export const AssessmentSets: React.FC<{ onChange: () => void }> = ({ onChange }) => {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [message, setMessage] = useState('');
+  const [open, setOpen] = useState<AssessmentSet | null>(null);
+  useEffect(() => { void AutomationService.load(); }, []);
   const sets = ApiService.getAssessmentSets();
   const questions = ApiService.getQuestionBank();
 
@@ -48,13 +53,19 @@ export const AssessmentSets: React.FC<{ onChange: () => void }> = ({ onChange })
         {sets.map(set => {
           const papers = checkSet(questions, set.Set_Code);
           const isActive = set.Status === 'ACTIVE';
+          const config = readConfig(set);
+          const asked = (id: string) => selectPaper(questions.filter(q => q.Assessment_ID === id && (q.Set_Code || 'SET_A') === set.Set_Code && q.Question_Status === 'PUBLISHED'), config[id]).length;
           return (
             <section key={set.Set_ID} className="bg-white border border-slate-200 rounded-2xl p-5">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="font-black text-slate-900">{set.Set_Name}</h3>
                   <p className="text-xs text-slate-600">{papers.reduce((total, p) => total + p.count, 0)} questions, {isActive ? 'can be given to new batches' : 'hidden when creating batches'}</p>
+                  <p className="text-xs text-slate-600">
+                    {set.Available_From || set.Available_To ? `Available ${set.Available_From || 'any date'} to ${set.Available_To || 'any date'}` : 'Available on any date'}{(set.Version || 1) > 1 ? `, version ${set.Version}` : ''}
+                  </p>
                 </div>
+                <button type="button" onClick={() => setOpen(set)} className="ml-auto px-3 py-2 rounded-lg text-xs font-bold border border-slate-300 inline-flex items-center gap-1.5"><Settings2 className="w-4 h-4" />Settings</button>
                 <button
                   type="button"
                   onClick={() => { ApiService.updateAssessmentSet(set.Set_ID, { Status: isActive ? 'INACTIVE' : 'ACTIVE' }); onChange(); }}
@@ -73,6 +84,9 @@ export const AssessmentSets: React.FC<{ onChange: () => void }> = ({ onChange })
                         : <CheckCircle2 className="w-5 h-5 text-emerald-700 flex-shrink-0" aria-label="No problems found" />}
                     <div className="text-sm">
                       <p className="font-bold text-slate-900">{paper.assessmentName} <span className="font-normal text-slate-600">({paper.count} questions)</span></p>
+                      <p className="text-xs text-slate-600">
+                        A candidate gets {asked(paper.assessmentId)} questions in {config[paper.assessmentId].durationMinutes} minutes{config[paper.assessmentId].randomize ? ', mixed' : ''}{config[paper.assessmentId].passPercent !== null ? `, pass mark ${config[paper.assessmentId].passPercent}%` : ''}
+                      </p>
                       {paper.problems.map(text => <p key={text} className="text-rose-800">{text}</p>)}
                       {paper.warnings.map(text => <p key={text} className="text-slate-700">{text}</p>)}
                     </div>
@@ -83,6 +97,7 @@ export const AssessmentSets: React.FC<{ onChange: () => void }> = ({ onChange })
           );
         })}
       </div>
+      {open && <SetSettings set={open} onClose={() => setOpen(null)} onChange={onChange} />}
     </div>
   );
 };

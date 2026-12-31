@@ -1,4 +1,5 @@
 import { CentralAuthError, createCentralAuth } from './_central/core.js';
+import { answerWith, checkAnswers, describeAi, generateQuestions } from './_ai/questions.js';
 
 /** The existing assessment record of a candidate, matched by email, or a new one. */
 async function openAssessmentRecord(candidate, helpers) {
@@ -92,6 +93,33 @@ const candidateAction = (key, extra = {}) => ({
   ...extra
 });
 const adminAction = key => ({ access: 'admin', key });
+/** Decisions are recorded under the signed-in administrator, not under a name from the browser. */
+const adminDecision = key => ({
+  access: 'admin',
+  key,
+  prepare: (payload, { admin }) => ({ payload: { ...payload, adminId: admin.email || 'ADM_001' } })
+});
+
+/** Opens a sign-in account for each imported candidate. People who have one are left unchanged. */
+async function openAccounts(payload, { helpers }) {
+  const people = Array.isArray(payload.candidates) ? payload.candidates : [];
+  if (people.length > 25) throw new CentralAuthError('Send at most 25 candidates at a time.', 400);
+  const accounts = {};
+  const candidates = await Promise.all(
+    people.map(async person => {
+      const email = String(person?.Primary_Email || '').trim().toLowerCase();
+      const { candidateId, status } = await helpers.openAccount({
+        email,
+        fullName: person?.Full_Name,
+        mobileNumber: person?.Mobile_Number,
+        dateOfBirth: person?.Date_of_Birth
+      });
+      accounts[email] = status;
+      return { ...person, Primary_Email: email, ...(candidateId && { centralCandidateId: candidateId }) };
+    })
+  );
+  return { payload: { ...payload, candidates, accounts } };
+}
 const attemptOf = attemptId => ({ recordType: 'startAssessment', recordKey: attemptId });
 
 const central = createCentralAuth({
@@ -116,6 +144,12 @@ const central = createCentralAuth({
     getCandidateRecord: { access: 'admin', read: true },
     getItemStatistics: { access: 'admin', read: true },
     checkDatabaseHealth: { access: 'admin', read: true },
+    getAutomationData: { access: 'admin', read: true },
+    getScoreCheck: { access: 'admin', read: true },
+    // These are answered here. The key of the AI service never leaves the server.
+    getAiStatus: { access: 'admin', read: true, answer: () => ({ success: true, data: describeAi() }) },
+    generateQuestions: { access: 'admin', read: true, answer: payload => answerWith(() => generateQuestions(payload)) },
+    checkAnswers: { access: 'admin', read: true, answer: payload => answerWith(() => checkAnswers(payload)) },
     // A candidate always receives their own batch and attempts, whatever ID the browser sent.
     getCandidatePortal: {
       access: 'candidate',
@@ -188,6 +222,8 @@ const central = createCentralAuth({
         return { candidateId };
       }
     },
+    importCandidates: { access: 'admin', key: p => p.importId, prepare: openAccounts },
+    setCandidateStatus: adminAction(),
     adminUpdateCandidateMaster: adminAction(),
     adminOverrideAssessment: adminAction(),
     authorizeRetake: adminAction(),
@@ -202,6 +238,16 @@ const central = createCentralAuth({
     importQuestions: adminAction(),
     createAssessmentSet: adminAction(p => p.set?.Set_ID),
     updateAssessmentSet: adminAction(p => p.set?.Set_ID),
+    saveSetVersion: adminDecision(),
+    saveQuestionDrafts: adminAction(),
+    reviewQuestionDraft: adminDecision(),
+    saveAgent: adminDecision(p => p.agentId),
+    saveAgentRun: adminAction(p => p.run?.Run_ID),
+    reviewAgentRun: adminDecision(p => p.runId),
+    prepareMessages: adminAction(),
+    reviewMessages: adminDecision(),
+    sendMessages: adminDecision(),
+    saveMessageSettings: adminDecision(),
     createBatch: adminAction(p => p.batch?.Batch_ID),
     updateBatch: adminAction(p => p.batch?.Batch_ID),
     assignCandidatesToBatch: adminAction(),

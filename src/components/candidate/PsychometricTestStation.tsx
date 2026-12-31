@@ -128,7 +128,7 @@ export const PsychometricTestStation: React.FC<PsychometricTestStationProps> = (
 
   // Fixed at the start, so a change in the question bank cannot move questions during the test.
   const questions = useMemo(
-    () => ApiService.getTestQuestions(attempt.Assessment_ID, attempt.Set_Code || 'SET_A'),
+    () => ApiService.getTestQuestions(attempt.Assessment_ID, attempt.Set_Code || 'SET_A', attemptId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [attemptId]
   );

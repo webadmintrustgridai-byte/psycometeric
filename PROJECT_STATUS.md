@@ -3,7 +3,7 @@
 Read this file before resuming work. Update it after each phase.
 This repository is public: never write passwords, keys or exploit details here.
 
-Last updated: 2026-12-29
+Last updated: 2026-12-31
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -19,7 +19,29 @@ Last updated: 2026-12-29
 
 Deploy the Apps Script first and the web app second: see `PSYCHOMETRIC_APPS_SCRIPT/DEPLOYMENT_GUIDE.md`.
 
-Commands: `npm test` runs the tests. `npx vite --mode isolated --port 3100` runs the app without reaching the live Google Sheet.
+Commands: `npm test` runs the tests. `npm run demo` opens the app with invented data at `http://127.0.0.1:3200` and contacts no live service.
+
+Do not use `npx vite --mode isolated` for testing. Vite also reads `.env.local` in that mode, so a computer with live settings there reaches the live service.
+
+## Update of 2026-12-31 (Apps Script 6.1.0)
+
+The Apps Script is deployed (deployment version 9). The web app is deployed from this branch. Results and limits: `VERIFICATION_REPORT.md`.
+
+| Area | Added |
+|---|---|
+| Candidate Database | CSV and Excel upload, template, shortlisting, activate and deactivate, sign-in status, export |
+| Assessment Sets | Questions, minutes, marks, categories, pass mark, mixing, dates and versions per set |
+| Batches | Start and end date, moving people, changing the set |
+| Dashboard | Progress from stored records, with filters and charts |
+| AI Questions | Drafts from Gemini or an OpenAI-compatible service, checks, approval |
+| AI Agents | Seven agents with on/off, token limit and history |
+| Evaluation | Correct, incorrect, unanswered, time, PDF report of a batch, CSV |
+| Invitations | Preview, approval, reminders, history. Test mode until `CANDIDATE_EMAIL_MODE` is `LIVE` |
+
+| Finding | Now |
+|---|---|
+| F12 | Partly open. Questions stored in the sheet are scored on the server. The built-in questions are still scored in the browser |
+| F5, F6, F7, F8, F23 | Open. They need new questions. New sets no longer copy the unusable ones |
 
 ## Update of 2026-12-29 (Apps Script 6.0.0)
 
@@ -147,6 +169,7 @@ Publishing is blocked for any set that still contains F3 or F5 defects.
 
 | Phase | Files modified | Database changes | Tests |
 |---|---|---|---|
+| 2026-12-31 | `AllInOneCode.gs`, `api/central.js`, `apiService.ts`, `reportGenerator.ts`, admin and candidate screens. New: `api/_ai/`, `automationService.ts`, `agentTasks.ts`, eight admin screens, helpers in `src/utils/`, `tests/demo/`, three test files | Five new tabs (`DB_21` to `DB_25`), new columns at the end of five tabs | 58 of 58 tests passed; type-check and build passed; checked in a browser with invented data |
 | 2026-12-29 | `AllInOneCode.gs`, `api/central.js`, `apiService.ts`, `scoringEngine.ts`, `reportGenerator.ts`, admin, recruiter and candidate screens. New: `src/utils/`, `AssessmentSets.tsx`, `EvaluationView.tsx`, `LiveMonitor.tsx`, `ResultsAnalysis.tsx`, three test files | Four new tabs, new columns | 39 of 39 tests passed; type-check and build passed; both portals checked in a browser against an in-memory server |
 | P2 | `index.html`, `package.json` (test command), `App.tsx`, `Header.tsx`, `AuthScreen.tsx`, `UserPortal.tsx`, `PsychometricTestStation.tsx`, `AdminPortal.tsx`, `QuestionBankManager.tsx`, `CandidateDetailModal.tsx`, `RecruiterDashboard.tsx`, `initialSeedData.ts`, `apiService.ts`, `types/index.ts`. New: `tests/candidate-dashboard.test.mjs`, `.env.isolated`, `.claude/launch.json` | None | 14 of 14 tests passed; type-check and build passed; full candidate attempt, refresh, submission, timed auto-submission and all admin tabs checked in a browser at 375 px and 1280 px |
 | P1 | `PROJECT_STATUS.md` (new) | None | Type-check passed; production build passed; isolated checks for F2, F3, F11, F13; read-only live checks |

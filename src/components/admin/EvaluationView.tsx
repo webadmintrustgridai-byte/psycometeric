@@ -1,11 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { AgentTasks } from '../../services/agentTasks';
 import { ApiService } from '../../services/apiService';
+import { AutomationService } from '../../services/automationService';
 import { AssessmentAttempt, CONSOLIDATED_ASSESSMENTS, formatSetLabel } from '../../types';
 import {
   assessmentName, assessmentOrder, formatDuration, formatMoment, isFinished, LATE_AFTER_SECONDS, percentOf, STATUS_LABELS
 } from '../../utils/attempts';
 import { downloadCsv } from '../../utils/csv';
-import { Download, RotateCcw } from 'lucide-react';
+import { evaluate } from '../../utils/evaluation';
+import { Download, FileText, RotateCcw } from 'lucide-react';
+
+const passText = (reached: boolean | null) => (reached === null ? '' : reached ? 'Reached' : 'Below');
+
+const ResultDetails: React.FC<{ result: ReturnType<typeof evaluate>; attempt: AssessmentAttempt }> = ({ result, attempt }) => (
+  <span className="block text-xs text-slate-600">
+    {result
+      ? <>{result.correct === null ? `${result.answered} answered` : `${result.correct} correct, ${result.incorrect} incorrect`}, {result.unanswered} unanswered
+          {result.secondsTaken !== null && <><br />Time {formatDuration(result.secondsTaken)}</>}
+          {result.reachedPassMark !== null && <><br />{result.reachedPassMark ? 'Pass mark reached' : 'Below the pass mark'}</>}</>
+      : `${attempt.Answered_Questions} of ${attempt.Total_Questions} answered`}
+  </span>
+);
 
 /** Every attempt, with the option to allow a new one. */
 export const EvaluationView: React.FC<{ onChange: () => void }> = ({ onChange }) => {
@@ -16,6 +31,17 @@ export const EvaluationView: React.FC<{ onChange: () => void }> = ({ onChange })
   const [message, setMessage] = useState('');
   const [resetting, setResetting] = useState<AssessmentAttempt | null>(null);
   const [reason, setReason] = useState('');
+
+  const [isBusy, setIsBusy] = useState(false);
+  useEffect(() => { void AutomationService.load(); }, []);
+
+  const allResults = ApiService.getAllResults();
+  const result = (a: AssessmentAttempt) => evaluate(a, allResults, ApiService.getSetConfig(a.Set_Code || 'SET_A')[a.Assessment_ID]);
+  const batchReport = async () => {
+    setIsBusy(true);
+    setMessage(await AgentTasks.createBatchReport(batchId).then(() => 'The batch report was downloaded.', (error: Error) => error.message));
+    setIsBusy(false);
+  };
 
   const candidates = new Map(ApiService.getCandidates().map(c => [c.Candidate_ID, c] as const));
   const batches = ApiService.getBatches();
@@ -49,12 +75,13 @@ export const EvaluationView: React.FC<{ onChange: () => void }> = ({ onChange })
   };
 
   const exportCsv = () => downloadCsv('attempts', [
-    ['Candidate_ID', 'Name', 'Email', 'Batch', 'Set', 'Assessment', 'Status', 'Started', 'Submitted', 'Answered', 'Questions', 'Score', 'Total', 'Percent', 'Left_Test_Tab', 'Late_Seconds'],
+    ['Candidate_ID', 'Name', 'Email', 'Batch', 'Set', 'Assessment', 'Status', 'Started', 'Submitted', 'Answered', 'Questions', 'Score', 'Total', 'Percent', 'Correct', 'Incorrect', 'Unanswered', 'Minutes_Taken', 'Pass_Mark', 'Left_Test_Tab', 'Late_Seconds'],
     ...rows.map(a => [
       a.Candidate_ID, nameOf(a.Candidate_ID), candidates.get(a.Candidate_ID)?.Primary_Email || '',
       batches.find(b => b.Batch_ID === batchOf.get(a.Candidate_ID))?.Batch_Name || '', formatSetLabel(a.Set_Code),
       assessmentName(a.Assessment_ID), STATUS_LABELS[a.Attempt_Status] || a.Attempt_Status, formatMoment(a.Start_Timestamp), formatMoment(a.End_Timestamp),
       a.Answered_Questions, a.Total_Questions, isFinished(a) ? a.Score : '', a.Total_Marks, isFinished(a) ? percentOf(a) : '',
+      ...((r): (string | number | null)[] => (r ? [r.correct, r.incorrect, r.unanswered, r.secondsTaken === null ? '' : Math.round(r.secondsTaken / 6) / 10, passText(r.reachedPassMark)] : ['', '', '', '', '']))(result(a)),
       a.Tab_Switch_Warnings || 0, a.Late_Seconds || 0
     ])
   ]);
@@ -64,6 +91,9 @@ export const EvaluationView: React.FC<{ onChange: () => void }> = ({ onChange })
     <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-black text-slate-900">Assessment evaluation</h2>
+        <button type="button" onClick={() => void batchReport()} disabled={!batchId || isBusy} title={batchId ? undefined : 'Choose a batch first'} className="ml-auto inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:text-slate-400">
+          <FileText className="w-4 h-4" />Batch report (PDF)
+        </button>
         <button type="button" onClick={exportCsv} disabled={rows.length === 0} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold disabled:text-slate-400">
           <Download className="w-4 h-4" />Export CSV
         </button>
@@ -108,7 +138,7 @@ export const EvaluationView: React.FC<{ onChange: () => void }> = ({ onChange })
                 <td className="p-3">{STATUS_LABELS[a.Attempt_Status] || a.Attempt_Status}</td>
                 <td className="p-3 whitespace-nowrap">
                   {isFinished(a) ? <><b>{a.Score}/{a.Total_Marks}</b> ({percentOf(a)}%)</> : '-'}
-                  <span className="block text-xs text-slate-600">{a.Answered_Questions} of {a.Total_Questions} answered</span>
+                  <ResultDetails result={result(a)} attempt={a} />
                 </td>
                 <td className="p-3 text-xs">
                   {(a.Tab_Switch_Warnings || 0) > 0 && <span className="block">Left the test tab {a.Tab_Switch_Warnings} times</span>}

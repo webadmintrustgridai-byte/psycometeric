@@ -46,10 +46,15 @@ var DB_TABS = {
   ASSESSMENT_SETS: 'DB_17_Assessment_Sets',
   BATCHES: 'DB_18_Batches',
   BATCH_CANDIDATES: 'DB_19_Batch_Candidates',
-  ANSWER_DRAFTS: 'DB_20_Answer_Drafts'
+  ANSWER_DRAFTS: 'DB_20_Answer_Drafts',
+  SET_VERSIONS: 'DB_21_Set_Versions',
+  QUESTION_DRAFTS: 'DB_22_AI_Question_Drafts',
+  AI_AGENTS: 'DB_23_AI_Agents',
+  AGENT_RUNS: 'DB_24_AI_Agent_Runs',
+  COMMUNICATIONS: 'DB_25_Communications'
 };
 
-var SCRIPT_VERSION = '6.0.0';
+var SCRIPT_VERSION = '6.1.0';
 
 /** The titles and order that candidates see in the app. */
 var ASSESSMENT_TITLES = {
@@ -63,7 +68,7 @@ var READ_ACTIONS = [
   'healthCheck', 'getQuestions', 'getEmailAlerts', 'getCandidates', 'getAssignments', 'getAttempts',
   'getCandidateAttempts', 'getResults', 'getUserTestResults', 'getDashboardData', 'getVideoProfiles',
   'getAcademicProfiles', 'getEntranceExams', 'getAuditLogs', 'getAdminSnapshot', 'getCandidatePortal',
-  'getCandidateRecord', 'getItemStatistics', 'checkDatabaseHealth'
+  'getCandidateRecord', 'getItemStatistics', 'checkDatabaseHealth', 'getAutomationData', 'getScoreCheck'
 ];
 
 var SCHEMAS = {
@@ -96,7 +101,8 @@ var SCHEMAS = {
     'Question_ID', 'Assessment_ID', 'Section_Name', 'Question_Text', 'Option_A',
     'Option_B', 'Option_C', 'Option_D', 'Correct_Answer', 'Marks',
     'Difficulty_Level', 'Explanation', 'Question_Status',
-    'Set_Code', 'Passage_ID', 'Passage_Text', 'Situation_ID', 'Situation_Text', 'Option_Weights'
+    'Set_Code', 'Passage_ID', 'Passage_Text', 'Situation_ID', 'Situation_Text', 'Option_Weights',
+    'Topic_Tags', 'Language', 'Source'
   ],
   DB_7_Assessment_Assignments: [
     'Assignment_ID', 'Candidate_ID', 'Assessment_ID', 'Scheduled_Date', 'Scheduled_Start_Time',
@@ -106,7 +112,7 @@ var SCHEMAS = {
     'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Start_Timestamp', 'End_Timestamp',
     'End_Timestamp_Deadline', 'Duration_Seconds', 'Attempt_Status', 'Total_Questions', 'Answered_Questions',
     'Score', 'Total_Marks', 'Submission_Type', 'Retake_Number', 'Set_Code',
-    'Tab_Switch_Warnings', 'Late_Seconds', 'Server_Started_At'
+    'Tab_Switch_Warnings', 'Late_Seconds', 'Server_Started_At', 'Set_Version'
   ],
   DB_9_Assessment_Responses: [
     'Response_ID', 'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Question_ID',
@@ -149,17 +155,36 @@ var SCHEMAS = {
     'Started_At_IST', 'Completed_At_IST', 'Time_Taken', 'Retake_Number'
   ],
   DB_17_Assessment_Sets: [
-    'Set_ID', 'Set_Code', 'Set_Name', 'Description', 'Status', 'Created_At', 'Updated_At'
+    'Set_ID', 'Set_Code', 'Set_Name', 'Description', 'Status', 'Created_At', 'Updated_At',
+    'Version', 'Available_From', 'Available_To', 'Config_JSON'
   ],
   DB_18_Batches: [
     'Batch_ID', 'Batch_Name', 'Laboratory_Name', 'Maximum_Capacity', 'Set_Code', 'Assessment_Date',
-    'Start_Time', 'End_Time', 'Status', 'Created_At', 'Updated_At'
+    'Start_Time', 'End_Time', 'Status', 'Created_At', 'Updated_At', 'End_Date'
   ],
   DB_19_Batch_Candidates: [
     'Batch_Candidate_ID', 'Batch_ID', 'Candidate_ID', 'Assigned_Set', 'Attendance_Status', 'Assigned_At'
   ],
   DB_20_Answer_Drafts: [
     'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Answers_JSON', 'Answered_Count', 'Saved_At'
+  ],
+  DB_21_Set_Versions: [
+    'Version_ID', 'Set_Code', 'Version', 'Note', 'Config_JSON', 'Questions_JSON', 'Saved_By', 'Saved_At'
+  ],
+  DB_22_AI_Question_Drafts: [
+    'Draft_ID', 'Run_ID', 'Assessment_ID', 'Set_Code', 'Status', 'Question_JSON', 'Check_JSON',
+    'Question_ID', 'Reviewed_By', 'Reviewed_At', 'Review_Note', 'Expert_Reviewer', 'Created_At', 'Updated_At'
+  ],
+  DB_23_AI_Agents: [
+    'Agent_ID', 'Status', 'Settings_JSON', 'Updated_By', 'Updated_At'
+  ],
+  DB_24_AI_Agent_Runs: [
+    'Run_ID', 'Agent_ID', 'Started_At', 'Finished_At', 'Status', 'Summary', 'Error', 'Provider', 'Model',
+    'API_Calls', 'Input_Tokens', 'Output_Tokens', 'Items', 'Approval_Status', 'Approved_By', 'Approved_At'
+  ],
+  DB_25_Communications: [
+    'Message_ID', 'Message_Type', 'Batch_ID', 'Candidate_ID', 'Recipient_Email', 'Subject', 'Body', 'Status',
+    'Send_After', 'Prepared_At', 'Approved_By', 'Approved_At', 'Sent_At', 'Error'
   ]
 };
 
@@ -260,6 +285,14 @@ function handleRequest(e, method) {
         responseData = approveRegistrationRecord(ss, payload.candidateId, payload.adminId);
         break;
 
+      case 'importCandidates':
+        responseData = importCandidatesRecord(ss, payload);
+        break;
+
+      case 'setCandidateStatus':
+        responseData = setCandidateStatusRecord(ss, payload);
+        break;
+
       case 'rejectRegistration':
         responseData = rejectRegistrationRecord(ss, payload.candidateId, payload.adminId);
         break;
@@ -342,6 +375,10 @@ function handleRequest(e, method) {
         responseData = saveAssessmentSetRecord(ss, payload.set || {});
         break;
 
+      case 'saveSetVersion':
+        responseData = saveSetVersionRecord(ss, payload);
+        break;
+
       case 'createBatch':
       case 'updateBatch':
         responseData = saveBatchRecord(ss, payload.batch || {});
@@ -378,6 +415,51 @@ function handleRequest(e, method) {
 
       case 'checkDatabaseHealth':
         responseData = checkDatabaseHealth(ss);
+        break;
+
+      // --- AI QUESTIONS, AGENTS & CANDIDATE MESSAGES ---
+      case 'getAutomationData':
+        responseData = getAutomationDataRecord(ss);
+        break;
+
+      case 'getScoreCheck':
+        responseData = getScoreCheckRecord(ss);
+        break;
+
+      case 'saveQuestionDrafts':
+        responseData = saveQuestionDraftsRecord(ss, payload);
+        break;
+
+      case 'reviewQuestionDraft':
+        responseData = reviewQuestionDraftRecord(ss, payload);
+        break;
+
+      case 'saveAgent':
+        responseData = saveAgentRecord(ss, payload);
+        break;
+
+      case 'saveAgentRun':
+        responseData = saveAgentRunRecord(ss, payload.run || {});
+        break;
+
+      case 'reviewAgentRun':
+        responseData = reviewAgentRunRecord(ss, payload);
+        break;
+
+      case 'prepareMessages':
+        responseData = prepareMessagesRecord(ss, payload);
+        break;
+
+      case 'reviewMessages':
+        responseData = reviewMessagesRecord(ss, payload);
+        break;
+
+      case 'sendMessages':
+        responseData = sendMessagesRecord(ss, payload);
+        break;
+
+      case 'saveMessageSettings':
+        responseData = saveMessageSettingsRecord(ss, payload);
         break;
 
       // --- VIDEO PROFILES ---
@@ -511,7 +593,7 @@ function setupMasterDatabase() {
 }
 
 function ensureDatabaseSheets(ss, force) {
-  var cacheKey = 'TG_SCHEMA_VERIFIED_V60';
+  var cacheKey = 'TG_SCHEMA_VERIFIED_V61';
   if (!force) {
     try {
       var cache = CacheService.getScriptCache();
@@ -798,10 +880,13 @@ function syncCentralCandidateRecord(ss, candidate, fullPayload) {
   var updates = {
     Candidate_ID: candidateId,
     Primary_Email: cleanEmail,
-    Account_Status: accountStatus,
-    Application_Status: appStatus,
     Last_Updated: lastUpdated
   };
+  // The shortlist and a deactivated account are decided here, so another app's sync leaves them alone.
+  if (targetRow === -1) {
+    updates.Account_Status = accountStatus;
+    updates.Application_Status = appStatus;
+  }
 
   if (fullName) updates.Full_Name = safeCellValue(fullName);
   if (mobile) {
@@ -1354,7 +1439,8 @@ function startAssessmentAttemptRecord(ss, attempt, fullPayload) {
     Attempt_ID: attempt.Attempt_ID,
     Tab_Switch_Warnings: 0,
     Late_Seconds: 0,
-    Server_Started_At: receivedAt_(fullPayload).toISOString()
+    Server_Started_At: receivedAt_(fullPayload).toISOString(),
+    Set_Version: (getSets_(ss).filter(function (item) { return item.Set_Code === setCode; })[0] || {}).Version || ''
   });
   markPresentOnStart_(ss, attempt.Candidate_ID);
 
@@ -1437,6 +1523,7 @@ function saveAssessmentResponseRecord(ss, response) {
 }
 
 function submitAssessmentRecord(ss, payload) {
+  payload = scoreOnServer_(ss, payload);
   var sheet = ss.getSheetByName(DB_TABS.ATTEMPTS);
   var data = sheet.getDataRange().getValues();
   var nowIso = payload.endTimestamp || new Date().toISOString();
@@ -1837,7 +1924,8 @@ function clearAllCandidateRecords(ss) {
     DB_TABS.VIDEO_PROFILES,
     DB_TABS.USER_TEST_RESULTS,
     DB_TABS.BATCH_CANDIDATES,
-    DB_TABS.ANSWER_DRAFTS
+    DB_TABS.ANSWER_DRAFTS,
+    DB_TABS.COMMUNICATIONS
   ];
 
   var cleared = {};
@@ -3506,6 +3594,8 @@ function getBatches_(ss) {
       Assessment_Date: dateText_(row.Assessment_Date),
       Start_Time: timeText_(shown[i + 1][startColumn]),
       End_Time: timeText_(shown[i + 1][endColumn]),
+      // Batches from before 6.1 have no end date and close on the day they open.
+      End_Date: dateText_(row.End_Date) > dateText_(row.Assessment_Date) ? dateText_(row.End_Date) : dateText_(row.Assessment_Date),
       Status: String(row.Status || 'INACTIVE'),
       Created_At: timestampText_(row.Created_At),
       Updated_At: timestampText_(row.Updated_At)
@@ -3531,20 +3621,147 @@ function findBatch_(ss, batchId) {
   return batch;
 }
 
+/** Sets with plain text dates. Config_JSON holds the settings of the three papers. */
+function getSets_(ss) {
+  return getSheetDataAsObjects(ss, DB_TABS.ASSESSMENT_SETS).filter(function (row) { return row.Set_ID; })
+    .map(function (row) {
+      return Object.assign({}, row, {
+        Set_ID: String(row.Set_ID),
+        Set_Code: String(row.Set_Code),
+        Set_Name: String(row.Set_Name),
+        Version: Number(row.Version) || 1,
+        Available_From: dateText_(row.Available_From),
+        Available_To: dateText_(row.Available_To),
+        Config_JSON: String(row.Config_JSON || '')
+      });
+    });
+}
+
+function readJson_(text, fallback) {
+  try {
+    return JSON.parse(text) || fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+/** The paper settings of a set, by assessment. Empty for a set that uses the standard settings. */
+function setConfig_(ss, setCode) {
+  var set = getSets_(ss).filter(function (item) { return item.Set_Code === String(setCode); })[0];
+  return readJson_(set && set.Config_JSON, {});
+}
+
+/** The minutes per assessment that a set asks for. */
+function setDurations_(ss, setCode) {
+  var config = setConfig_(ss, setCode);
+  var durations = {};
+  Object.keys(ASSESSMENT_TITLES).forEach(function (id) {
+    var minutes = Number(config[id] && config[id].durationMinutes);
+    if (minutes > 0) durations[id] = minutes;
+  });
+  return durations;
+}
+
+/** A paper must not change while someone is answering it. */
+function refuseWhileRunning_(ss, setCode, assessmentId) {
+  var isRunning = getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS).some(function (row) {
+    return String(row.Attempt_Status) === 'IN_PROGRESS' && String(row.Set_Code || 'SET_A') === setCode &&
+      (!assessmentId || String(row.Assessment_ID) === assessmentId) &&
+      new Date(row.End_Timestamp_Deadline).getTime() > Date.now() - 5 * 60000;
+  });
+  if (isRunning) throw refuse_('A candidate is taking this set now. Change it after they have finished.');
+}
+
+function checkSetConfig_(config) {
+  Object.keys(config).forEach(function (id) {
+    if (!ASSESSMENT_TITLES[id]) throw refuse_('The set settings name an unknown assessment.');
+    var paper = config[id];
+    var isWhole = function (value, low, high) { return Number(value) >= low && Number(value) <= high && Number(value) % 1 === 0; };
+    if (paper.questionCount && !isWhole(paper.questionCount, 1, 200)) throw refuse_('The number of questions must be between 1 and 200.');
+    if (!isWhole(paper.durationMinutes, 1, 300)) throw refuse_('The duration must be between 1 and 300 minutes.');
+    if (!(Number(paper.marksPerQuestion) > 0 && Number(paper.marksPerQuestion) <= 100)) throw refuse_('Marks per question must be between 0 and 100.');
+    if (paper.passPercent !== null && paper.passPercent !== undefined) {
+      if (id === 'ASM_EI_SITUATIONAL') throw refuse_('The psychometric assessment has no pass mark.');
+      if (!(paper.passPercent >= 0 && paper.passPercent <= 100)) throw refuse_('The pass mark must be between 0 and 100 percent.');
+    }
+  });
+}
+
 function saveAssessmentSetRecord(ss, set) {
   var code = String(set.Set_Code || '').trim().toUpperCase();
   if (!/^SET_[A-Z0-9_]+$/.test(code)) throw refuse_('The set code is not valid.');
+  var existing = getSets_(ss).filter(function (item) { return item.Set_Code === code; })[0];
+  if (existing && set.Set_ID && existing.Set_ID !== String(set.Set_ID)) throw refuse_('That set code is already used.');
+  var from = String(set.Available_From || '');
+  var to = String(set.Available_To || '');
+  if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) || (from && to && to < from)) {
+    throw refuse_('The dates on which this set is available are not valid.');
+  }
   var now = new Date().toISOString();
-  upsertObject_(ss.getSheetByName(DB_TABS.ASSESSMENT_SETS), ['Set_ID'], {
-    Set_ID: String(set.Set_ID || code),
+  var fields = {
+    Set_ID: existing ? existing.Set_ID : String(set.Set_ID || code),
     Set_Code: code,
     Set_Name: safeCellValue(set.Set_Name || code),
     Description: safeCellValue(set.Description || ''),
     Status: set.Status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     Created_At: set.Created_At || now,
     Updated_At: now
-  });
+  };
+  // An older app sends none of these, and must not erase them.
+  if (set.Available_From !== undefined) fields.Available_From = from ? "'" + from : '';
+  if (set.Available_To !== undefined) fields.Available_To = to ? "'" + to : '';
+  if (!existing) fields.Version = 1;
+  var isNewConfig = set.Config_JSON !== undefined && String(set.Config_JSON || '') !== (existing ? existing.Config_JSON : '');
+  var before = isNewConfig && existing ? setDurations_(ss, code) : {};
+  if (isNewConfig) {
+    var config = set.Config_JSON ? readJson_(set.Config_JSON, null) : {};
+    if (!config) throw refuse_('The set settings could not be read.');
+    checkSetConfig_(config);
+    if (existing) refuseWhileRunning_(ss, code);
+    fields.Config_JSON = set.Config_JSON ? JSON.stringify(config) : '';
+  }
+  upsertObject_(ss.getSheetByName(DB_TABS.ASSESSMENT_SETS), ['Set_ID'], fields);
+  if (isNewConfig && existing) updateDurations_(ss, code, before, setDurations_(ss, code));
   return { status: 'SET_SAVED', Set_Code: code };
+}
+
+/** Passes a new duration on to tests that nobody has started. Extra time given to one person stays. */
+function updateDurations_(ss, setCode, before, after) {
+  var sheet = ss.getSheetByName(DB_TABS.ASSIGNMENTS);
+  var data = sheet.getDataRange().getValues();
+  var headers = data[0].map(String);
+  var at = function (name) { return headers.indexOf(name); };
+  for (var i = 1; i < data.length; i++) {
+    var id = String(data[i][at('Assessment_ID')]);
+    if (String(data[i][at('Set_Code')]) !== setCode || String(data[i][at('Assignment_Status')]) !== 'SCHEDULED') continue;
+    if (Number(data[i][at('Duration_Minutes')]) !== (before[id] || 30)) continue;
+    sheet.getRange(i + 1, at('Duration_Minutes') + 1).setValue(after[id] || 30);
+  }
+}
+
+/** Keeps the settings, the questions and the answer key of a set as they are now. */
+function saveSetVersionRecord(ss, payload) {
+  var code = String(payload.setCode || '');
+  var set = getSets_(ss).filter(function (item) { return item.Set_Code === code; })[0];
+  if (!set) throw refuse_('This set was not found in the Google Sheet.');
+  var questions = payload.questions || [];
+  if (questions.length === 0) throw refuse_('This set has no questions, so there is nothing to keep.');
+  var text = JSON.stringify(questions);
+  if (text.length > 48000) throw refuse_('This set has too many questions for one version.');
+  var known = getSheetDataAsObjects(ss, DB_TABS.SET_VERSIONS).filter(function (row) { return String(row.Set_Code) === code; });
+  var version = known.length === 0 ? 1 : Math.max.apply(null, known.map(function (row) { return Number(row.Version) || 0; })) + 1;
+  upsertObject_(ss.getSheetByName(DB_TABS.SET_VERSIONS), ['Version_ID'], {
+    Version_ID: code + '_V' + version,
+    Set_Code: code,
+    Version: version,
+    Note: safeCellValue(payload.note || ''),
+    Config_JSON: set.Config_JSON,
+    Questions_JSON: text,
+    Saved_By: safeCellValue(payload.adminId || ''),
+    Saved_At: new Date().toISOString()
+  });
+  upsertObject_(ss.getSheetByName(DB_TABS.ASSESSMENT_SETS), ['Set_ID'], { Set_ID: set.Set_ID, Version: version });
+  return { status: 'VERSION_SAVED', version: version };
 }
 
 function saveBatchRecord(ss, batch) {
@@ -3553,10 +3770,12 @@ function saveBatchRecord(ss, batch) {
   var date = String(batch.Assessment_Date || '');
   var start = String(batch.Start_Time || '');
   var end = String(batch.End_Time || '');
+  var endDate = String(batch.End_Date || date);
   if (!id || !String(batch.Batch_Name || '').trim()) throw refuse_('A batch needs an ID and a name.');
   if (!(capacity >= 1)) throw refuse_('Maximum capacity must be at least 1.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw refuse_('The assessment date is not valid.');
-  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || end <= start) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) throw refuse_('The end date is not valid.');
+  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || indiaTime_(endDate, end) <= indiaTime_(date, start)) {
     throw refuse_('The end time must be after the start time.');
   }
   var members = getBatchCandidates_(ss).filter(function (row) { return row.Batch_ID === id; });
@@ -3566,6 +3785,17 @@ function saveBatchRecord(ss, batch) {
 
   var now = new Date().toISOString();
   var setCode = String(batch.Set_Code || 'SET_A');
+  var previous = getBatches_(ss).filter(function (item) { return item.Batch_ID === id; })[0];
+  var set = getSets_(ss).filter(function (item) { return item.Set_Code === setCode; })[0];
+  // Closing or renaming a batch must work, whatever happened to its set since.
+  var isMoved = !previous || previous.Set_Code !== setCode || previous.Assessment_Date !== date || previous.End_Date !== endDate;
+  if (!previous || previous.Set_Code !== setCode) {
+    if (!set) throw refuse_('The assessment set of this batch does not exist.');
+    if (set.Status !== 'ACTIVE') throw refuse_('This assessment set is not active.');
+  }
+  if (set && isMoved && ((set.Available_From && date < set.Available_From) || (set.Available_To && endDate > set.Available_To))) {
+    throw refuse_(set.Set_Name + ' is available from ' + (set.Available_From || 'any date') + ' to ' + (set.Available_To || 'any date') + '. Choose dates within that time.');
+  }
   upsertObject_(ss.getSheetByName(DB_TABS.BATCHES), ['Batch_ID'], {
     Batch_ID: id,
     Batch_Name: safeCellValue(batch.Batch_Name),
@@ -3576,6 +3806,7 @@ function saveBatchRecord(ss, batch) {
     Assessment_Date: "'" + date,
     Start_Time: "'" + start,
     End_Time: "'" + end,
+    End_Date: "'" + endDate,
     Status: batch.Status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     Created_At: batch.Created_At || now,
     Updated_At: now
@@ -3593,12 +3824,18 @@ function saveBatchRecord(ss, batch) {
       Set_Code: setCode,
       Assessment_Date: date,
       Start_Time: start
-    }, null);
+    }, previous && previous.Set_Code !== setCode ? Object.assign(standardDurations_(), setDurations_(ss, setCode)) : null);
   }
   return { status: 'BATCH_SAVED', Batch_ID: id };
 }
 
-/** Adds candidates. People already in the batch stay in it. */
+function standardDurations_() {
+  var durations = {};
+  Object.keys(ASSESSMENT_TITLES).forEach(function (id) { durations[id] = 30; });
+  return durations;
+}
+
+/** Adds candidates. People already in the batch stay in it. With "move" they may come from another batch. */
 function assignCandidatesToBatchRecord(ss, payload) {
   var batch = findBatch_(ss, payload.batchId);
   if (batch.Status !== 'ACTIVE') throw refuse_('Activate the batch before assigning candidates.');
@@ -3608,20 +3845,31 @@ function assignCandidatesToBatchRecord(ss, payload) {
   rows.forEach(function (row) { batchOf[row.Candidate_ID] = row.Batch_ID; });
 
   var elsewhere = ids.filter(function (id) { return batchOf[id] && batchOf[id] !== batch.Batch_ID; });
-  if (elsewhere.length > 0) throw refuse_('Already in another batch: ' + elsewhere.slice(0, 5).join(', '));
-  var added = ids.filter(function (id) { return !batchOf[id]; });
+  if (elsewhere.length > 0 && payload.move !== true) throw refuse_('Already in another batch: ' + elsewhere.slice(0, 5).join(', '));
+  var added = ids.filter(function (id) { return batchOf[id] !== batch.Batch_ID; });
+  var inactive = {};
+  getSheetDataAsObjects(ss, DB_TABS.CANDIDATES).forEach(function (row) {
+    if (String(row.Account_Status).toUpperCase() === 'INACTIVE') inactive[String(row.Candidate_ID)] = true;
+  });
+  var closed = added.filter(function (id) { return inactive[id]; });
+  if (closed.length > 0) throw refuse_('These candidates are deactivated: ' + closed.slice(0, 5).join(', '));
+  var isBusy = elsewhere.length > 0 && getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS).some(function (row) {
+    return String(row.Attempt_Status) === 'IN_PROGRESS' && elsewhere.indexOf(String(row.Candidate_ID)) !== -1;
+  });
+  if (isBusy) throw refuse_('One of these candidates is taking an assessment now and cannot be moved.');
   var current = rows.filter(function (row) { return row.Batch_ID === batch.Batch_ID; }).length;
   if (current + added.length > batch.Maximum_Capacity) {
     throw refuse_('This batch has room for ' + (batch.Maximum_Capacity - current) + ' more candidates.');
   }
 
+  elsewhere.forEach(function (id) { removeCandidateFromBatchRecord(ss, { batchId: batchOf[id], candidateId: id }); });
   if (added.length > 0) {
     var now = new Date().toISOString();
     var sheet = ss.getSheetByName(DB_TABS.BATCH_CANDIDATES);
     sheet.getRange(sheet.getLastRow() + 1, 1, added.length, 6).setValues(added.map(function (id) {
       return ['BC_' + batch.Batch_ID + '_' + id, batch.Batch_ID, id, batch.Set_Code, 'NOT_MARKED', now];
     }));
-    writeAssignments_(ss, added, batch, payload.durations || {});
+    writeAssignments_(ss, added, batch, Object.assign({}, payload.durations, setDurations_(ss, batch.Set_Code)));
   }
   return { status: 'CANDIDATES_ASSIGNED', added: added.length, total: current + added.length };
 }
@@ -3735,6 +3983,10 @@ function decideStart_(ss, attempt, attempts, now) {
     throw refuse_('You have already completed this assessment.');
   }
 
+  var person = getSheetDataAsObjects(ss, DB_TABS.CANDIDATES).filter(function (row) { return String(row.Candidate_ID) === candidateId; })[0];
+  if (person && String(person.Account_Status).toUpperCase() === 'INACTIVE') {
+    throw refuse_('Your access is closed at the moment. Please contact your assessment coordinator.');
+  }
   var place = getBatchCandidates_(ss).filter(function (row) { return row.Candidate_ID === candidateId; })[0];
   if (!place) throw refuse_('You have not been assigned to a batch yet. Please contact your assessment coordinator.');
   var batch = findBatch_(ss, place.Batch_ID);
@@ -3743,7 +3995,7 @@ function decideStart_(ss, attempt, attempts, now) {
   if (now.getTime() < indiaTime_(batch.Assessment_Date, batch.Start_Time) - 60000) {
     throw refuse_('Your assessment opens on ' + batch.Assessment_Date + ' at ' + batch.Start_Time + '.');
   }
-  if (now.getTime() > indiaTime_(batch.Assessment_Date, batch.End_Time) + 60000) {
+  if (now.getTime() > indiaTime_(batch.End_Date, batch.End_Time) + 60000) {
     throw refuse_('Your assessment window has ended. Please contact your assessment coordinator.');
   }
   if (attempt.Set_Code && String(attempt.Set_Code) !== batch.Set_Code) {
@@ -3758,7 +4010,7 @@ function publicAttempt_(row) {
   [
     'Attempt_ID', 'Candidate_ID', 'Assessment_ID', 'Start_Timestamp', 'End_Timestamp', 'End_Timestamp_Deadline',
     'Duration_Seconds', 'Attempt_Status', 'Total_Questions', 'Answered_Questions', 'Total_Marks',
-    'Submission_Type', 'Retake_Number', 'Set_Code'
+    'Submission_Type', 'Retake_Number', 'Set_Code', 'Set_Version'
   ].forEach(function (name) { copy[name] = row[name] instanceof Date ? row[name].toISOString() : row[name]; });
   return copy;
 }
@@ -3870,8 +4122,12 @@ function getCandidatePortalRecord(ss, candidateId) {
       drafts[row.Attempt_ID] = JSON.parse(row.Answers_JSON);
     } catch (e) {}
   });
+  var set = batch && getSets_(ss).filter(function (item) { return item.Set_Code === batch.Set_Code; })[0];
+  var person = getSheetDataAsObjects(ss, DB_TABS.CANDIDATES).filter(isOwn)[0] || {};
   return {
+    accountStatus: String(person.Account_Status).toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     serverTime: new Date().toISOString(),
+    set: set ? { Set_ID: set.Set_ID, Set_Code: set.Set_Code, Set_Name: set.Set_Name, Status: set.Status, Version: set.Version, Config_JSON: set.Config_JSON } : null,
     batch: batch,
     batchCandidate: place,
     liveState: getLiveState_(ss),
@@ -3883,6 +4139,10 @@ function getCandidatePortalRecord(ss, candidateId) {
           // An archived row may hold only the ID of a question that the app was delivered with.
           // Rows from an earlier version have no set. The app knows it from the question ID.
           return row.Question_Status === 'ARCHIVED' || !row.Set_Code || String(row.Set_Code) === batch.Set_Code;
+        }).map(function (row) {
+          // The answer key stays here. scoreOnServer_ marks these questions.
+          ['Correct_Answer', 'Option_Weights', 'Explanation', 'Topic_Tags', 'Source'].forEach(function (name) { delete row[name]; });
+          return row;
         })
       : []
   };
@@ -3928,7 +4188,8 @@ function getAdminSnapshotRecord(ss) {
     version: SCRIPT_VERSION,
     candidates: candidates,
     liveState: getLiveState_(ss),
-    sets: getSheetDataAsObjects(ss, DB_TABS.ASSESSMENT_SETS).filter(function (row) { return row.Set_ID; }),
+    sets: getSets_(ss),
+    logins: getLogins_(ss),
     batches: getBatches_(ss),
     batchCandidates: getBatchCandidates_(ss),
     assignments: getAssignments_(ss),
@@ -3937,6 +4198,590 @@ function getAdminSnapshotRecord(ss) {
       return row.Attempt_ID && String(row.Section_Name) !== 'Overall Composite';
     }),
     questions: getEditedQuestions_(ss)
+  };
+}
+
+// =========================================================================
+// CANDIDATE IMPORT, SERVER SCORING, AI QUESTIONS, AGENTS & MESSAGES (6.1)
+// =========================================================================
+
+/** The first and last sign-in of each candidate, from the audit log. */
+function getLogins_(ss) {
+  var logins = {};
+  getSheetDataAsObjects(ss, DB_TABS.AUDIT_LOG).forEach(function (row) {
+    if (String(row.Action) !== 'CANDIDATE_LOGIN') return;
+    var id = String(row.User_ID);
+    var time = timestampText_(row.Timestamp);
+    var login = logins[id] = logins[id] || { first: time, last: time, count: 0 };
+    login.count++;
+    if (time < login.first) login.first = time;
+    if (time > login.last) login.last = time;
+  });
+  return logins;
+}
+
+/**
+ * Adds many candidates in one write. Someone with a known email keeps their ID and every stored
+ * value; only empty cells are filled in, and they can be marked as shortlisted.
+ */
+function importCandidatesRecord(ss, payload) {
+  var list = payload.candidates || [];
+  if (list.length === 0 || list.length > 50) throw refuse_('Between 1 and 50 candidates can be added at a time.');
+  var sheet = ss.getSheetByName(DB_TABS.CANDIDATES);
+  var data = sheet.getDataRange().getValues();
+  var headers = data[0].map(String);
+  var column = {};
+  headers.forEach(function (name, i) { column[name] = i; });
+  var rowOfEmail = {};
+  var isIdUsed = {};
+  for (var i = 1; i < data.length; i++) {
+    isIdUsed[String(data[i][column.Candidate_ID])] = true;
+    var known = String(data[i][column.Primary_Email]).trim().toLowerCase();
+    if (known && rowOfEmail[known] === undefined) rowOfEmail[known] = i;
+  }
+  var now = new Date().toISOString();
+  var fillable = ['Full_Name', 'Mobile_Number', 'WhatsApp_Number', 'Date_of_Birth', 'College_Name', 'Department', 'Degree', 'Academic_Year', 'College_ID_Number'];
+  var added = [];
+  var results = list.map(function (person, index) {
+    var email = String(person.Primary_Email || '').trim().toLowerCase();
+    if (!isValidEmailAddress_(email) || !String(person.Full_Name || '').trim()) {
+      return { email: email, status: 'REFUSED', message: 'The name or email address is missing or not valid.' };
+    }
+    var at = rowOfEmail[email];
+    if (at === 'NEW') return { email: email, status: 'REFUSED', message: 'This email address is in the file twice.' };
+    if (at !== undefined) {
+      var changes = {};
+      fillable.forEach(function (name) {
+        if (person[name] && String(data[at][column[name]]).trim() === '') changes[name] = name === 'Date_of_Birth' ? "'" + person[name] : keepText_(safeCellValue(person[name]));
+      });
+      if (person.Application_Status === 'SHORTLISTED') changes.Application_Status = 'SHORTLISTED';
+      if (Object.keys(changes).length > 0) {
+        changes.Last_Updated = now;
+        applyFieldsByHeader_(sheet, at + 1, changes);
+      }
+      return { email: email, status: 'EXISTING', Candidate_ID: String(data[at][column.Candidate_ID]) };
+    }
+    var id = String(person.Candidate_ID || '').trim();
+    for (var n = 0; !id || isIdUsed[id]; n++) id = 'CAN_' + new Date().getFullYear() + '_' + (Date.now() + index + n).toString(36).toUpperCase();
+    isIdUsed[id] = true;
+    rowOfEmail[email] = 'NEW';
+    var fields = {
+      Candidate_ID: id,
+      Registration_Date: now,
+      Primary_Email: email,
+      Registration_Status: 'APPROVED',
+      Profile_Status: 'REGISTERED',
+      Approval_Date: now,
+      Approved_By: 'ADM_001',
+      Account_Status: 'ACTIVE',
+      Application_Status: person.Application_Status === 'SHORTLISTED' ? 'SHORTLISTED' : 'REGISTERED',
+      Last_Updated: now
+    };
+    fillable.forEach(function (name) { fields[name] = keepText_(safeCellValue(person[name] || '')); });
+    fields.WhatsApp_Number = fields.WhatsApp_Number || fields.Mobile_Number;
+    if (person.Date_of_Birth) fields.Date_of_Birth = "'" + person.Date_of_Birth;
+    if (person.centralCandidateId) fields['Central Candidate ID'] = String(person.centralCandidateId);
+    added.push(headers.map(function (name) { return fields[name] === undefined ? '' : fields[name]; }));
+    return { email: email, status: 'CREATED', Candidate_ID: id };
+  });
+  if (added.length > 0) sheet.getRange(sheet.getLastRow() + 1, 1, added.length, headers.length).setValues(added);
+  refreshAdminDashboardSafe(ss);
+  // Which of them have a sign-in account, as reported by the app's server.
+  results.forEach(function (row) { row.account = (payload.accounts || {})[row.email] || ''; });
+  return { status: 'CANDIDATES_IMPORTED', results: results };
+}
+
+/** Activates, deactivates, shortlists or approves several candidates. Their records stay. */
+function setCandidateStatusRecord(ss, payload) {
+  var allowed = {
+    Account_Status: ['ACTIVE', 'INACTIVE'],
+    Application_Status: ['SHORTLISTED', 'REGISTERED']
+  };
+  var changes = { Last_Updated: new Date().toISOString() };
+  if (payload.accountStatus) changes.Account_Status = payload.accountStatus;
+  if (payload.applicationStatus) changes.Application_Status = payload.applicationStatus;
+  Object.keys(allowed).forEach(function (name) {
+    if (changes[name] && allowed[name].indexOf(changes[name]) === -1) throw refuse_('This status is not valid.');
+  });
+  var ids = (payload.candidateIds || []).map(String);
+  var sheet = ss.getSheetByName(DB_TABS.CANDIDATES);
+  var data = sheet.getDataRange().getValues();
+  var updated = 0;
+  for (var i = 1; i < data.length; i++) {
+    if (ids.indexOf(String(data[i][0])) === -1) continue;
+    applyFieldsByHeader_(sheet, i + 1, changes);
+    updated++;
+  }
+  return { status: 'STATUS_SAVED', updated: updated };
+}
+
+/**
+ * Marks every question whose answer key is in the sheet. The browser of a candidate does not have
+ * that key. Questions that the app was delivered with keep the marks the app gave them.
+ */
+function scoreOnServer_(ss, payload) {
+  var seen = {};
+  var answers = (payload.questionBreakdown || []).filter(function (item) {
+    var isNew = item && item.questionId && !seen[item.questionId];
+    if (isNew) seen[item.questionId] = true;
+    return isNew;
+  });
+  if (answers.length === 0) return payload;
+  var keys = {};
+  getEditedQuestions_(ss).forEach(function (row) {
+    if (seen[row.Question_ID] && /^[ABCD]$/.test(String(row.Correct_Answer))) keys[row.Question_ID] = row;
+  });
+  if (Object.keys(keys).length === 0) return payload;
+
+  var isPsychometric = payload.assessmentId === 'ASM_EI_SITUATIONAL';
+  var paper = setConfig_(ss, payload.setCode || 'SET_A')[payload.assessmentId] || {};
+  var sections = {};
+  var order = [];
+  var score = 0;
+  var total = 0;
+  var answered = 0;
+  answers = answers.map(function (item) {
+    var key = keys[item.questionId];
+    var possible = isPsychometric ? 1 : Number(paper.marksPerQuestion) || (key ? Number(key.Marks) : Number(item.marks)) || 1;
+    var answer = /^[ABCD]$/.test(String(item.selectedAnswer)) ? item.selectedAnswer : '';
+    var given = Math.min(Math.max(Number(item.marksAwarded) || 0, 0), possible);
+    var isCorrect = item.isCorrect === true;
+    if (key) {
+      var weight = isPsychometric && key.Option_Weights ? Number(key.Option_Weights[answer]) || 1 : 0;
+      isCorrect = Boolean(answer) && (weight ? weight >= 4 : answer === key.Correct_Answer);
+      given = !answer ? 0 : weight ? (weight >= 4 ? 1 : weight >= 3 ? 0.75 : weight >= 2 ? 0.5 : 0.25) : isCorrect ? possible : 0;
+    }
+    var name = (key && key.Section_Name) || item.sectionName || 'General';
+    if (!sections[name]) {
+      sections[name] = { sectionName: name, totalQuestions: 0, correctAnswers: 0, score: 0, totalMarks: 0 };
+      order.push(name);
+    }
+    sections[name].totalQuestions++;
+    sections[name].totalMarks += possible;
+    sections[name].score += given;
+    if (isCorrect) sections[name].correctAnswers++;
+    if (answer) answered++;
+    score += given;
+    total += possible;
+    return Object.assign({}, item, { isCorrect: isCorrect, marksAwarded: given, correctAnswer: key ? key.Correct_Answer : item.correctAnswer });
+  });
+  var round = function (value) { return Math.round(value * 10) / 10; };
+  return Object.assign({}, payload, {
+    questionBreakdown: answers,
+    sectionResults: order.map(function (name) { return Object.assign({}, sections[name], { score: round(sections[name].score) }); }),
+    totalQuestions: answers.length,
+    answeredQuestions: answered,
+    unansweredQuestions: answers.length - answered,
+    score: round(score),
+    totalMarks: total,
+    percentageScore: total > 0 ? Math.round((round(score) / total) * 100) : 0
+  });
+}
+
+/** What the stored answers of each submitted attempt add up to, to compare with its score. */
+function getScoreCheckRecord(ss) {
+  var sums = {};
+  getSheetDataAsObjects(ss, DB_TABS.RESPONSES).forEach(function (row) {
+    var item = sums[row.Attempt_ID] = sums[row.Attempt_ID] || { marks: 0, answered: 0, questions: 0 };
+    item.marks += Number(row.Marks_Awarded) || 0;
+    item.questions++;
+    if (/^[ABCD]$/.test(String(row.Selected_Answer))) item.answered++;
+  });
+  return { attempts: sums };
+}
+
+// --- AI AGENTS ---
+
+/** Every agent prepares work for a person. None of them publishes, sends, or selects a candidate. */
+var AI_AGENTS = [
+  { Agent_ID: 'QUESTION_GENERATION', Agent_Name: 'Question Generation Agent', Uses_AI: true },
+  { Agent_ID: 'QUESTION_VALIDATION', Agent_Name: 'Question Validation Agent', Uses_AI: true },
+  { Agent_ID: 'SET_GENERATION', Agent_Name: 'Assessment Set Generation Agent', Uses_AI: false },
+  { Agent_ID: 'CANDIDATE_MANAGEMENT', Agent_Name: 'Candidate Management Agent', Uses_AI: false },
+  { Agent_ID: 'EVALUATION', Agent_Name: 'Evaluation Agent', Uses_AI: false },
+  { Agent_ID: 'COMMUNICATION', Agent_Name: 'Communication Agent', Uses_AI: false },
+  { Agent_ID: 'REPORTING', Agent_Name: 'Reporting Agent', Uses_AI: false }
+];
+
+function getAgents_(ss) {
+  var saved = {};
+  getSheetDataAsObjects(ss, DB_TABS.AI_AGENTS).forEach(function (row) { saved[row.Agent_ID] = row; });
+  return AI_AGENTS.map(function (agent) {
+    var row = saved[agent.Agent_ID] || {};
+    return Object.assign({}, agent, {
+      Status: row.Status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+      Settings: readJson_(row.Settings_JSON, {}),
+      Updated_At: timestampText_(row.Updated_At)
+    });
+  });
+}
+
+function requireActiveAgent_(ss, agentId) {
+  var agent = getAgents_(ss).filter(function (item) { return item.Agent_ID === agentId; })[0];
+  if (!agent) throw refuse_('This agent does not exist.');
+  if (agent.Status !== 'ACTIVE') throw refuse_('The ' + agent.Agent_Name + ' is switched off.');
+}
+
+function saveAgentRecord(ss, payload) {
+  var isKnown = AI_AGENTS.some(function (item) { return item.Agent_ID === payload.agentId; });
+  if (!isKnown) throw refuse_('This agent does not exist.');
+  var text = JSON.stringify(payload.settings || {});
+  if (/api.?key|secret|token"|password/i.test(text)) throw refuse_('Keys and passwords do not belong in agent settings. Set them on the server.');
+  upsertObject_(ss.getSheetByName(DB_TABS.AI_AGENTS), ['Agent_ID'], {
+    Agent_ID: payload.agentId,
+    Status: payload.agentStatus === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+    Settings_JSON: text,
+    Updated_By: safeCellValue(payload.adminId || ''),
+    Updated_At: new Date().toISOString()
+  });
+  return { status: 'AGENT_SAVED', agentId: payload.agentId };
+}
+
+function saveAgentRunRecord(ss, run) {
+  var isKnown = AI_AGENTS.some(function (item) { return item.Agent_ID === run.Agent_ID; });
+  if (!run.Run_ID || !isKnown) throw refuse_('The agent run is not complete.');
+  var fields = {};
+  SCHEMAS.DB_24_AI_Agent_Runs.forEach(function (name) {
+    if (run[name] !== undefined && run[name] !== null) fields[name] = safeCellValue(run[name]);
+  });
+  fields.Status = run.Status === 'FAILED' ? 'FAILED' : 'SUCCESS';
+  // Approval is a separate step, so a run never arrives approved.
+  fields.Approval_Status = run.Approval_Status === 'PENDING' ? 'PENDING' : 'NOT_NEEDED';
+  delete fields.Approved_By;
+  delete fields.Approved_At;
+  upsertObject_(ss.getSheetByName(DB_TABS.AGENT_RUNS), ['Run_ID'], fields);
+  return { status: 'RUN_SAVED', Run_ID: run.Run_ID };
+}
+
+function reviewAgentRunRecord(ss, payload) {
+  var decision = payload.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+  var run = getSheetDataAsObjects(ss, DB_TABS.AGENT_RUNS).filter(function (row) { return String(row.Run_ID) === String(payload.runId); })[0];
+  if (!run) throw refuse_('This run was not found in the Google Sheet.');
+  if (String(run.Approval_Status) !== 'PENDING') throw refuse_('This run has already been decided.');
+  upsertObject_(ss.getSheetByName(DB_TABS.AGENT_RUNS), ['Run_ID'], {
+    Run_ID: run.Run_ID,
+    Approval_Status: decision,
+    Approved_By: safeCellValue(payload.adminId || ''),
+    Approved_At: new Date().toISOString()
+  });
+  return { status: 'RUN_' + decision };
+}
+
+// --- AI QUESTION DRAFTS ---
+
+/** The same words count as the same question, whatever the punctuation and spaces. */
+function questionShape_(text) {
+  return String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** Checks that a person cannot skip. The app shows more of them, as advice. */
+function questionProblems_(question, taken) {
+  var problems = [];
+  var options = ['A', 'B', 'C', 'D'].map(function (key) { return String(question['Option_' + key] || '').trim(); });
+  if (!String(question.Question_Text || '').trim()) problems.push('The question is empty.');
+  if (options.some(function (text) { return !text; })) problems.push('An option is empty.');
+  var different = options.map(function (text) { return text.toLowerCase(); }).filter(function (text, i, all) { return all.indexOf(text) === i; });
+  if (different.length < 4) problems.push('Two options are the same.');
+  if (!/^[ABCD]$/.test(String(question.Correct_Answer))) problems.push('There is no correct answer.');
+  if (!String(question.Explanation || '').trim()) problems.push('There is no explanation.');
+  if (!ASSESSMENT_TITLES[question.Assessment_ID]) problems.push('The assessment is not known.');
+  if (question.Assessment_ID === 'ASM_EI_SITUATIONAL') {
+    var weights = question.Option_Weights || {};
+    var isScored = ['A', 'B', 'C', 'D'].every(function (key) { return Number(weights[key]) >= 1 && Number(weights[key]) <= 5; });
+    if (!isScored) problems.push('Each option needs a score from 1 to 5.');
+  }
+  if (taken[questionShape_(question.Question_Text)]) problems.push('The same question is already in the question bank.');
+  return problems;
+}
+
+function takenQuestions_(ss) {
+  var taken = {};
+  getEditedQuestions_(ss).forEach(function (row) {
+    if (row.Question_Text && row.Question_Status !== 'ARCHIVED') taken[questionShape_(row.Question_Text)] = true;
+  });
+  return taken;
+}
+
+function saveQuestionDraftsRecord(ss, payload) {
+  var drafts = payload.drafts || [];
+  if (drafts.length === 0 || drafts.length > 50) throw refuse_('Between 1 and 50 drafts can be saved at a time.');
+  var known = {};
+  getSheetDataAsObjects(ss, DB_TABS.QUESTION_DRAFTS).forEach(function (row) { known[row.Draft_ID] = row; });
+  if (drafts.some(function (draft) { return !known[draft.Draft_ID]; })) requireActiveAgent_(ss, 'QUESTION_GENERATION');
+  var sheet = ss.getSheetByName(DB_TABS.QUESTION_DRAFTS);
+  var now = new Date().toISOString();
+  drafts.forEach(function (draft) {
+    var before = known[draft.Draft_ID];
+    if (!draft.Draft_ID || !draft.Question) throw refuse_('A draft is not complete.');
+    if (before && String(before.Status) !== 'DRAFT') throw refuse_('A question that was approved or rejected cannot be changed here.');
+    var text = JSON.stringify(draft.Question);
+    if (text.length > 48000) throw refuse_('A question is too long.');
+    upsertObject_(sheet, ['Draft_ID'], {
+      Draft_ID: draft.Draft_ID,
+      Run_ID: draft.Run_ID || (before && before.Run_ID) || '',
+      Assessment_ID: draft.Question.Assessment_ID,
+      Set_Code: draft.Question.Set_Code || 'SET_A',
+      Status: 'DRAFT',
+      Question_JSON: text,
+      Check_JSON: JSON.stringify(draft.Check || {}).slice(0, 5000),
+      Created_At: before ? timestampText_(before.Created_At) : now,
+      Updated_At: now
+    });
+  });
+  return { status: 'DRAFTS_SAVED', saved: drafts.length };
+}
+
+/** The only way from an AI draft into the question bank: a person approves it. */
+function reviewQuestionDraftRecord(ss, payload) {
+  var ids = (payload.draftIds || []).map(String);
+  var isApproval = payload.decision === 'APPROVED';
+  var expert = String(payload.expertReviewer || '').trim();
+  var reviewer = String(payload.adminId || '').trim();
+  if (!reviewer) throw refuse_('The reviewer is missing.');
+  var drafts = getSheetDataAsObjects(ss, DB_TABS.QUESTION_DRAFTS).filter(function (row) { return ids.indexOf(String(row.Draft_ID)) !== -1; });
+  if (drafts.length === 0) throw refuse_('These drafts were not found in the Google Sheet.');
+  var taken = takenQuestions_(ss);
+  var sheet = ss.getSheetByName(DB_TABS.QUESTION_DRAFTS);
+  var now = new Date().toISOString();
+  var results = drafts.map(function (row) {
+    var id = String(row.Draft_ID);
+    if (String(row.Status) !== 'DRAFT') return { draftId: id, status: 'SKIPPED', message: 'This draft has already been decided.' };
+    var questionId = '';
+    if (isApproval) {
+      var question = readJson_(row.Question_JSON, {});
+      var problems = questionProblems_(question, taken);
+      if (question.Assessment_ID === 'ASM_EI_SITUATIONAL' && expert.length < 3) {
+        problems.push('A qualified professional must validate psychometric questions. Enter their name.');
+      }
+      if (problems.length > 0) return { draftId: id, status: 'REFUSED', message: problems.join(' ') };
+      refuseWhileRunning_(ss, String(question.Set_Code || 'SET_A'), question.Assessment_ID);
+      questionId = 'AIQ_' + id.replace(/^DRF_/, '');
+      createQuestionRecord(ss, Object.assign({}, question, { Question_ID: questionId, Question_Status: 'PUBLISHED', Source: 'AI, approved by ' + reviewer }));
+      taken[questionShape_(question.Question_Text)] = true;
+    }
+    upsertObject_(sheet, ['Draft_ID'], {
+      Draft_ID: id,
+      Status: isApproval ? 'APPROVED' : 'REJECTED',
+      Question_ID: questionId,
+      Reviewed_By: safeCellValue(reviewer),
+      Reviewed_At: now,
+      Review_Note: safeCellValue(payload.note || ''),
+      Expert_Reviewer: safeCellValue(isApproval ? expert : ''),
+      Updated_At: now
+    });
+    return { draftId: id, status: isApproval ? 'APPROVED' : 'REJECTED', questionId: questionId };
+  });
+  return { status: 'DRAFTS_REVIEWED', results: results };
+}
+
+// --- INVITATIONS AND REMINDERS ---
+
+/** Script Property CANDIDATE_EMAIL_MODE. Unless it is LIVE, no candidate receives an email. */
+function candidateEmailMode_() {
+  var mode = '';
+  try {
+    mode = String(PropertiesService.getScriptProperties().getProperty('CANDIDATE_EMAIL_MODE') || '').toUpperCase();
+  } catch (e) {}
+  return mode === 'LIVE' ? 'LIVE' : 'TEST';
+}
+
+function getMessageSettings_(ss) {
+  var row = getSheetDataAsObjects(ss, DB_TABS.CONFIG).filter(function (item) { return String(item.Config_ID) === 'INVITATION_SETTINGS'; })[0];
+  return readJson_(row && row.Config_Value, {});
+}
+
+function saveMessageSettingsRecord(ss, payload) {
+  var settings = payload.settings || {};
+  var hours = Number(settings.reminderHours);
+  if (settings.reminderHours !== undefined && !(hours >= 1 && hours <= 336)) throw refuse_('Reminders can go out between 1 and 336 hours before the assessment ends.');
+  upsertObject_(ss.getSheetByName(DB_TABS.CONFIG), ['Config_ID'], {
+    Config_ID: 'INVITATION_SETTINGS',
+    Config_Name: 'Invitation and reminder settings',
+    Config_Value: safeCellValue(JSON.stringify(settings)),
+    Updated_By: safeCellValue(payload.adminId || ''),
+    Updated_Date: new Date().toISOString()
+  });
+  return { status: 'SETTINGS_SAVED' };
+}
+
+/** Stores messages for approval. The address always comes from the candidate's own record. */
+function prepareMessagesRecord(ss, payload) {
+  requireActiveAgent_(ss, 'COMMUNICATION');
+  var list = payload.messages || [];
+  if (list.length === 0 || list.length > 100) throw refuse_('Between 1 and 100 messages can be prepared at a time.');
+  var people = {};
+  getSheetDataAsObjects(ss, DB_TABS.CANDIDATES).forEach(function (row) { people[String(row.Candidate_ID)] = row; });
+  var batchOf = {};
+  getBatchCandidates_(ss).forEach(function (row) { batchOf[row.Candidate_ID] = row.Batch_ID; });
+  var earlier = getSheetDataAsObjects(ss, DB_TABS.COMMUNICATIONS);
+  var sheet = ss.getSheetByName(DB_TABS.COMMUNICATIONS);
+  var now = new Date().toISOString();
+  var results = list.map(function (message) {
+    var id = String(message.candidateId || '');
+    var person = people[id];
+    var skip = function (reason) { return { candidateId: id, status: 'SKIPPED', message: reason }; };
+    if (!person || !isValidEmailAddress_(person.Primary_Email)) return skip('There is no valid email address.');
+    if (String(person.Account_Status).toUpperCase() === 'INACTIVE') return skip('The candidate is deactivated.');
+    if (batchOf[id] !== String(message.batchId)) return skip('The candidate is not in this batch.');
+    if (!String(message.subject || '').trim() || !String(message.body || '').trim()) return skip('The message is empty.');
+    var type = message.type === 'REMINDER' ? 'REMINDER' : 'INVITATION';
+    var same = earlier.filter(function (row) {
+      return String(row.Candidate_ID) === id && String(row.Batch_ID) === String(message.batchId) && String(row.Message_Type) === type;
+    });
+    if (type === 'INVITATION' && same.some(function (row) { return String(row.Status) === 'SENT'; })) return skip('The invitation has already been sent.');
+    // One that is still waiting is replaced, so nobody receives the same message twice.
+    var waiting = same.filter(function (row) { return ['PREPARED', 'APPROVED', 'TEST_NOT_SENT', 'FAILED'].indexOf(String(row.Status)) !== -1; })[0];
+    var messageId = waiting ? String(waiting.Message_ID) : 'MSG_' + Utilities.getUuid().replace(/-/g, '').slice(0, 16).toUpperCase();
+    upsertObject_(sheet, ['Message_ID'], {
+      Message_ID: messageId,
+      Message_Type: type,
+      Batch_ID: message.batchId,
+      Candidate_ID: id,
+      Recipient_Email: String(person.Primary_Email).trim().toLowerCase(),
+      Subject: safeCellValue(message.subject).slice(0, 200),
+      Body: safeCellValue(message.body),
+      Status: 'PREPARED',
+      Send_After: message.sendAfter ? String(message.sendAfter) : '',
+      Prepared_At: now,
+      Approved_By: '',
+      Approved_At: '',
+      Sent_At: '',
+      Error: ''
+    });
+    return { candidateId: id, status: 'PREPARED', messageId: messageId };
+  });
+  return { status: 'MESSAGES_PREPARED', results: results };
+}
+
+function reviewMessagesRecord(ss, payload) {
+  var ids = (payload.messageIds || []).map(String);
+  var isApproval = payload.decision === 'APPROVED';
+  var allowed = isApproval ? ['PREPARED'] : ['PREPARED', 'APPROVED', 'TEST_NOT_SENT', 'FAILED'];
+  var sheet = ss.getSheetByName(DB_TABS.COMMUNICATIONS);
+  var updated = 0;
+  getSheetDataAsObjects(ss, DB_TABS.COMMUNICATIONS).forEach(function (row) {
+    if (ids.indexOf(String(row.Message_ID)) === -1 || allowed.indexOf(String(row.Status)) === -1) return;
+    upsertObject_(sheet, ['Message_ID'], {
+      Message_ID: row.Message_ID,
+      Status: isApproval ? 'APPROVED' : 'CANCELLED',
+      Approved_By: isApproval ? safeCellValue(payload.adminId || '') : '',
+      Approved_At: isApproval ? new Date().toISOString() : ''
+    });
+    updated++;
+  });
+  return { status: isApproval ? 'MESSAGES_APPROVED' : 'MESSAGES_CANCELLED', updated: updated };
+}
+
+/** Sends approved messages that are due. In test mode it only records that it would have. */
+function sendMessagesRecord(ss, payload) {
+  requireActiveAgent_(ss, 'COMMUNICATION');
+  var ids = payload.messageIds ? payload.messageIds.map(String) : null;
+  var isLive = candidateEmailMode_() === 'LIVE';
+  var now = Date.now();
+  var sheet = ss.getSheetByName(DB_TABS.COMMUNICATIONS);
+  var due = getSheetDataAsObjects(ss, DB_TABS.COMMUNICATIONS).filter(function (row) {
+    var isChosen = !ids || ids.indexOf(String(row.Message_ID)) !== -1;
+    // The timer sends approved messages only. A person can also try a failed one again.
+    var states = ids ? ['APPROVED', 'TEST_NOT_SENT', 'FAILED'] : ['APPROVED'];
+    var after = new Date(row.Send_After || 0).getTime();
+    return isChosen && row.Approved_At && states.indexOf(String(row.Status)) !== -1 && !(after > now);
+  }).slice(0, 25);
+  var needed = due.length > 0 ? messageRecipients_(ss) : {};
+  var counts = { SENT: 0, TEST_NOT_SENT: 0, FAILED: 0, NOT_NEEDED: 0 };
+  due.forEach(function (row) {
+    var status = 'TEST_NOT_SENT';
+    var problem = '';
+    var state = needed[String(row.Candidate_ID)];
+    if (!state || state.batchId !== String(row.Batch_ID)) {
+      status = 'NOT_NEEDED';
+      problem = 'The candidate is no longer active in this batch.';
+    } else if (String(row.Message_Type) === 'REMINDER' && state.completed >= 3) {
+      status = 'NOT_NEEDED';
+      problem = 'The candidate has completed all three assessments.';
+    } else if (isLive) {
+      try {
+        MailApp.sendEmail({
+          to: String(row.Recipient_Email),
+          subject: String(row.Subject),
+          body: String(row.Body),
+          htmlBody: '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5">' + messageHtml_(row.Body) + '</div>',
+          name: 'TRUSTGRID.AI Assessments'
+        });
+        status = 'SENT';
+      } catch (err) {
+        status = 'FAILED';
+        problem = err && err.message ? String(err.message) : String(err);
+      }
+    }
+    // Saved after each message, so an interruption cannot send the earlier ones again.
+    upsertObject_(sheet, ['Message_ID'], {
+      Message_ID: row.Message_ID,
+      Status: status,
+      Sent_At: status === 'SENT' ? new Date().toISOString() : '',
+      Error: safeCellValue(problem)
+    });
+    counts[status]++;
+  });
+  return { status: 'MESSAGES_PROCESSED', mode: isLive ? 'LIVE' : 'TEST', counts: counts };
+}
+
+/** Everyone who may receive messages: active candidates, with their batch and finished tests. */
+function messageRecipients_(ss) {
+  var people = {};
+  getSheetDataAsObjects(ss, DB_TABS.CANDIDATES).forEach(function (row) {
+    if (String(row.Account_Status).toUpperCase() !== 'INACTIVE') people[String(row.Candidate_ID)] = { batchId: '', completed: 0 };
+  });
+  getBatchCandidates_(ss).forEach(function (row) { if (people[row.Candidate_ID]) people[row.Candidate_ID].batchId = row.Batch_ID; });
+  var seen = {};
+  getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS).forEach(function (row) {
+    var key = row.Candidate_ID + '|' + row.Assessment_ID;
+    var isDone = String(row.Attempt_Status) === 'COMPLETED' || String(row.Attempt_Status) === 'TIME_EXPIRED';
+    if (!isDone || seen[key] || !people[String(row.Candidate_ID)]) return;
+    seen[key] = true;
+    people[String(row.Candidate_ID)].completed++;
+  });
+  return people;
+}
+
+function messageHtml_(text) {
+  return escapeHtml(String(text || ''))
+    .replace(/https?:\/\/[^\s<]+/g, function (url) { return '<a href="' + url + '">' + url + '</a>'; })
+    .replace(/\r?\n/g, '<br>');
+}
+
+/**
+ * Sends approved reminders that are due. For an hourly check, add a time-driven trigger for this
+ * function on the Triggers page. Creating it in code would need one more Google permission.
+ */
+function sendDueMessages() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    // In test mode reminders stay approved, so that they still go out after the change to LIVE.
+    if (candidateEmailMode_() === 'LIVE') sendMessagesRecord(SpreadsheetApp.getActiveSpreadsheet(), {});
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Drafts, agents, runs, versions and messages. Read when the administrator opens those screens. */
+function getAutomationDataRecord(ss) {
+  var plain = function (tab) {
+    return getSheetDataAsObjects(ss, tab).map(function (row) {
+      var copy = {};
+      Object.keys(row).forEach(function (name) { copy[name] = timestampText_(row[name]); });
+      return copy;
+    });
+  };
+  return {
+    serverTime: new Date().toISOString(),
+    agents: getAgents_(ss),
+    runs: plain(DB_TABS.AGENT_RUNS).filter(function (row) { return row.Run_ID; }).slice(-300).reverse(),
+    drafts: plain(DB_TABS.QUESTION_DRAFTS).filter(function (row) { return row.Draft_ID; }).slice(-500).reverse(),
+    versions: plain(DB_TABS.SET_VERSIONS).filter(function (row) { return row.Version_ID; }).reverse(),
+    messages: plain(DB_TABS.COMMUNICATIONS).filter(function (row) { return row.Message_ID; }).slice(-1000).reverse(),
+    messageSettings: getMessageSettings_(ss),
+    messageMode: candidateEmailMode_()
   };
 }
 
@@ -4003,7 +4848,7 @@ function checkDatabaseHealth(ss) {
   });
   getBatches_(ss).forEach(function (batch) {
     if ((counts[batch.Batch_ID] || 0) > batch.Maximum_Capacity) issues.push('Batch ' + batch.Batch_Name + ' is over its capacity.');
-    if (!batch.Start_Time || !batch.End_Time || batch.End_Time <= batch.Start_Time) issues.push('Batch ' + batch.Batch_Name + ' has no valid time window.');
+    if (!batch.Start_Time || !batch.End_Time || indiaTime_(batch.End_Date, batch.End_Time) <= indiaTime_(batch.Assessment_Date, batch.Start_Time)) issues.push('Batch ' + batch.Batch_Name + ' has no valid time window.');
   });
   getSheetDataAsObjects(ss, DB_TABS.ATTEMPTS).forEach(function (row) {
     var deadline = new Date(row.End_Timestamp_Deadline).getTime();

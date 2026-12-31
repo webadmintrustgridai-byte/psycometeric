@@ -80,8 +80,18 @@ export interface Candidate {
   Verification_Status?: 'VERIFIED' | 'PENDING';
   Consent_Status?: 'GRANTED' | 'DECLINED';
   Record_Status?: 'ACTIVE' | 'ARCHIVED';
+  /** INACTIVE: the records stay, but the person cannot start an assessment. */
+  Account_Status?: string;
+  /** SHORTLISTED once the person was chosen for the assessments. */
+  Application_Status?: string;
   Created_At?: string;
   Updated_At?: string;
+}
+
+export interface CandidateLogin {
+  first: string;
+  last: string;
+  count: number;
 }
 
 // ==========================================
@@ -218,6 +228,12 @@ export interface AssessmentSet {
   Status: 'ACTIVE' | 'INACTIVE';
   Created_At: string;
   Updated_At: string;
+  /** The number of the last kept version. */
+  Version?: number;
+  Available_From?: string;
+  Available_To?: string;
+  /** The settings of the three papers, see utils/setConfig.ts. */
+  Config_JSON?: string;
 }
 
 export interface AssessmentBatch {
@@ -226,9 +242,12 @@ export interface AssessmentBatch {
   Laboratory_Name: string;
   Maximum_Capacity: number;
   Set_Code: QuestionSetCode;
+  /** The day the assessment opens, at Start_Time. */
   Assessment_Date: string;
   Start_Time: string;
+  /** The assessment closes on End_Date at End_Time. Without an end date it closes on the first day. */
   End_Time: string;
+  End_Date?: string;
   Status: 'ACTIVE' | 'INACTIVE';
   Created_At: string;
   Updated_At: string;
@@ -263,6 +282,9 @@ export interface QuestionBankItem {
   Difficulty_Level: DifficultyLevel;
   Explanation: string; // For Admin review
   Question_Status: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+  Topic_Tags?: string;
+  Language?: string;
+  Source?: string;
 }
 
 // Backward compatibility alias for UI components
@@ -349,6 +371,8 @@ export interface AssessmentAttempt {
   Total_Marks: number; // 30
   Submission_Type: 'MANUAL' | 'AUTO_TIME_EXPIRED' | 'ADMIN_FORCE';
   Retake_Number: number;
+  /** The kept version of the set when the attempt started. */
+  Set_Version?: number;
   /** How often the candidate left the test tab. Known to the administrator only. */
   Tab_Switch_Warnings?: number;
   /** How long after the allowed time the server received the submission. */
@@ -613,12 +637,15 @@ export type CandidateAssessmentStatus = 'NOT_STARTED' | 'AVAILABLE' | 'IN_PROGRE
 
 /** Everything the candidate dashboard may show. Scores and other sets are left out on purpose. */
 export interface CandidateDashboard {
+  /** The administrator closed this person's access. */
+  isClosed?: boolean;
   batch?: {
     name: string;
     laboratory: string;
     date: string;
     startTime: string;
     endTime: string;
+    endDate: string;
     opensInSeconds: number;
     closesInSeconds: number;
   };

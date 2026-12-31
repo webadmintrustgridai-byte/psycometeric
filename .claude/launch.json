@@ -4,8 +4,24 @@
     {
       "name": "isolated",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite", "--mode", "isolated", "--port", "3100", "--strictPort"],
+      "runtimeArgs": [
+        "vite",
+        "--mode",
+        "isolated",
+        "--port",
+        "3100",
+        "--strictPort"
+      ],
       "port": 3100
+    },
+    {
+      "name": "demo",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "demo"
+      ],
+      "port": 3200
     }
   ]
 }

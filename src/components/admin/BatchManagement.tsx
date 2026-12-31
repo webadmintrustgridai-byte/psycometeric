@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
-import { ApiService, indiaToday } from '../../services/apiService';
-import { AssessmentBatch, BatchCandidate, formatSetLabel, QuestionSetCode } from '../../types';
+import { ApiService, batchWindow, indiaToday, windowText } from '../../services/apiService';
+import { AssessmentBatch, BatchCandidate, CONSOLIDATED_ASSESSMENTS, formatSetLabel, QuestionSetCode } from '../../types';
+import { currentAttempt, isFinished } from '../../utils/attempts';
 import { checkSet } from '../../utils/questionChecks';
 import { downloadCsv } from '../../utils/csv';
+import { isDeactivated } from '../../utils/progress';
 import { AlertTriangle, Copy, Download, Lock, Plus, Unlock, UserMinus, UserPlus, Users } from 'lucide-react';
 
 const input = 'mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm font-normal bg-white';
 const label = 'block text-xs font-bold text-slate-700';
 const button = 'inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-800 disabled:text-slate-400';
 
-type BatchForm = Pick<AssessmentBatch, 'Batch_Name' | 'Laboratory_Name' | 'Maximum_Capacity' | 'Set_Code' | 'Assessment_Date' | 'Start_Time' | 'End_Time'>;
+type BatchForm = Pick<AssessmentBatch, 'Batch_Name' | 'Laboratory_Name' | 'Maximum_Capacity' | 'Set_Code' | 'Assessment_Date' | 'Start_Time' | 'End_Date' | 'End_Time'>;
 
 const emptyForm = (): BatchForm => ({
-  Batch_Name: '', Laboratory_Name: '', Maximum_Capacity: 20, Set_Code: 'SET_A', Assessment_Date: indiaToday(), Start_Time: '09:00', End_Time: '12:00'
+  Batch_Name: '', Laboratory_Name: '', Maximum_Capacity: 20, Set_Code: 'SET_A', Assessment_Date: indiaToday(), Start_Time: '09:00', End_Date: indiaToday(), End_Time: '12:00'
 });
 
 /** The assessments of a set that candidates could not answer meaningfully. */
@@ -22,9 +24,12 @@ const problemsOf = (setCode: QuestionSetCode): string[] =>
 const BatchFields: React.FC<{ form: BatchForm; onChange: (form: BatchForm) => void }> = ({ form, onChange }) => {
   const set = (changes: Partial<BatchForm>) => onChange({ ...form, ...changes });
   const problems = problemsOf(form.Set_Code);
-  const totalMinutes = ApiService.getAssessmentMaster().reduce((sum, a) => sum + a.Duration_Minutes, 0);
-  const [startHour, startMinute, endHour, endMinute] = `${form.Start_Time}:${form.End_Time}`.split(':').map(Number);
-  const windowMinutes = endHour * 60 + endMinute - startHour * 60 - startMinute;
+  const totalMinutes = Object.values(ApiService.getSetConfig(form.Set_Code)).reduce((sum, paper) => sum + paper.durationMinutes, 0);
+  const { opens, closes } = batchWindow(form);
+  const windowMinutes = Math.round((closes - opens) / 60_000);
+  const chosenSet = ApiService.getAssessmentSets().find(s => s.Set_Code === form.Set_Code);
+  const isOutside = (chosenSet?.Available_From && form.Assessment_Date < chosenSet.Available_From) ||
+    (chosenSet?.Available_To && (form.End_Date || form.Assessment_Date) > chosenSet.Available_To);
   return (
     <>
       <label className={label}>Batch name
@@ -51,17 +56,25 @@ const BatchFields: React.FC<{ form: BatchForm; onChange: (form: BatchForm) => vo
           {problems.map(text => <p key={text}>{text}</p>)}
         </div>
       )}
-      <label className={label}>Assessment date
-        <input type="date" required value={form.Assessment_Date} onChange={e => set({ Assessment_Date: e.target.value })} className={input} />
-      </label>
       <div className="grid grid-cols-2 gap-3">
-        <label className={label}>Opens
+        <label className={label}>First day
+          <input
+            type="date" required value={form.Assessment_Date} className={input}
+            // A batch of one day stays a batch of one day.
+            onChange={e => set({ Assessment_Date: e.target.value, ...((form.End_Date || form.Assessment_Date) === form.Assessment_Date || (form.End_Date || '') < e.target.value ? { End_Date: e.target.value } : {}) })}
+          />
+        </label>
+        <label className={label}>Last day
+          <input type="date" required min={form.Assessment_Date} value={form.End_Date || form.Assessment_Date} onChange={e => set({ End_Date: e.target.value })} className={input} />
+        </label>
+        <label className={label}>Opens on the first day
           <input type="time" required value={form.Start_Time} onChange={e => set({ Start_Time: e.target.value })} className={input} />
         </label>
-        <label className={label}>Closes
+        <label className={label}>Closes on the last day
           <input type="time" required value={form.End_Time} onChange={e => set({ End_Time: e.target.value })} className={input} />
         </label>
       </div>
+      {isOutside && <p className="text-xs text-rose-800 font-bold">{chosenSet!.Set_Name} is available from {chosenSet!.Available_From || 'any date'} until {chosenSet!.Available_To || 'any date'}.</p>}
       {windowMinutes > 0 && windowMinutes < totalMinutes && (
         <p className="text-xs text-amber-900">The three assessments need {totalMinutes} minutes, but this window is {windowMinutes} minutes long. A test that has started may run past the closing time.</p>
       )}
@@ -79,13 +92,17 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
   const [chosen, setChosen] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [pasted, setPasted] = useState<string | null>(null);
+  const [movesOthers, setMovesOthers] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const batch = batches.find(b => b.Batch_ID === batchId) || batches[batches.length - 1];
   const rows = batch ? members.filter(row => row.Batch_ID === batch.Batch_ID) : [];
   const candidateOf = (id: string) => candidates.find(c => c.Candidate_ID === id);
   const assigned = new Set(members.map(row => row.Candidate_ID));
-  const free = candidates.filter(c => !assigned.has(c.Candidate_ID) && c.Registration_Status !== 'REJECTED');
+  const batchNameOf = new Map(members.map(row => [row.Candidate_ID, batches.find(b => b.Batch_ID === row.Batch_ID)?.Batch_Name || row.Batch_ID] as const));
+  const inThisBatch = new Set(rows.map(row => row.Candidate_ID));
+  const free = candidates.filter(c =>
+    !(movesOthers ? inThisBatch : assigned).has(c.Candidate_ID) && c.Registration_Status !== 'REJECTED' && !isDeactivated(c));
   const term = search.trim().toLowerCase();
   const matches = free.filter(c =>
     !term || [c.Full_Name, c.Candidate_ID, c.Primary_Email, c.College_Name, c.Department, c.College_ID_Number].some(v => String(v || '').toLowerCase().includes(term)));
@@ -125,8 +142,10 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
 
   const add = (ids: string[]) => {
     if (!batch) return;
+    const movers = ids.filter(id => assigned.has(id) && !inThisBatch.has(id));
+    if (movers.length > 0 && !confirm(`${movers.length} of these candidates will leave the batch they are in now. Continue?`)) return;
     run(() => {
-      ApiService.assignCandidatesToBatch(batch.Batch_ID, ids);
+      ApiService.assignCandidatesToBatch(batch.Batch_ID, ids, movers.length > 0);
       setChosen([]);
       return `${ids.length} ${ids.length === 1 ? 'candidate' : 'candidates'} added to ${batch.Batch_Name}.`;
     });
@@ -177,14 +196,20 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
   };
 
   const exportRoster = () => batch && downloadCsv(`roster_${batch.Batch_Name.replace(/[^\w-]+/g, '_')}`, [
-    ['Candidate_ID', 'Name', 'Email', 'Mobile', 'College', 'College_ID', 'Laboratory', 'Date', 'Opens', 'Closes', 'Set', 'Attendance', 'Signature'],
+    ['Candidate_ID', 'Name', 'Email', 'Mobile', 'College', 'College_ID', 'Laboratory', 'First_Day', 'Opens', 'Last_Day', 'Closes', 'Set', 'Attendance', 'Signature'],
     ...rows.map(row => {
       const c = candidateOf(row.Candidate_ID);
       return [row.Candidate_ID, c?.Full_Name, c?.Primary_Email, c?.Mobile_Number, c?.College_Name, c?.College_ID_Number,
-        batch.Laboratory_Name, batch.Assessment_Date, batch.Start_Time, batch.End_Time, formatSetLabel(batch.Set_Code), row.Attendance_Status, ''];
+        batch.Laboratory_Name, batch.Assessment_Date, batch.Start_Time, batch.End_Date || batch.Assessment_Date, batch.End_Time, formatSetLabel(batch.Set_Code), row.Attendance_Status, ''];
     })
   ]);
 
+  const attempts = ApiService.getAttempts();
+  const progressOf = (id: string) => {
+    if (candidateOf(id) && isDeactivated(candidateOf(id)!)) return 'Deactivated';
+    const done = CONSOLIDATED_ASSESSMENTS.filter(a => isFinished(currentAttempt(attempts, id, a.assessmentId))).length;
+    return `${done} of 3 completed`;
+  };
   const unmarked = rows.filter(row => row.Attendance_Status === 'NOT_MARKED').map(row => row.Candidate_ID);
   const allChosen = matches.length > 0 && matches.every(c => chosen.includes(c.Candidate_ID));
 
@@ -242,7 +267,7 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
                     ['Laboratory', batch.Laboratory_Name || '-'],
                     ['Set', formatSetLabel(batch.Set_Code)],
                     ['Candidates', `${rows.length} of ${batch.Maximum_Capacity}`],
-                    ['Window', `${batch.Assessment_Date}, ${batch.Start_Time} to ${batch.End_Time}`]
+                    ['Window', windowText(batch)]
                   ].map(([name, value]) => (
                     <div key={name}><dt className="text-xs text-slate-600">{name}</dt><dd className="font-bold text-slate-900">{value}</dd></div>
                   ))}
@@ -261,6 +286,7 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
                     {rows.map(row => (
                       <tr key={row.Candidate_ID} className="border-b border-slate-100 last:border-0">
                         <td className="p-3"><span className="font-bold text-slate-900">{candidateOf(row.Candidate_ID)?.Full_Name || row.Candidate_ID}</span><span className="block text-xs text-slate-600">{candidateOf(row.Candidate_ID)?.Primary_Email || 'No longer registered'}</span></td>
+                        <td className="p-3 text-xs text-slate-700">{progressOf(row.Candidate_ID)}</td>
                         <td className="p-3">
                           <select aria-label={`Attendance of ${candidateOf(row.Candidate_ID)?.Full_Name || row.Candidate_ID}`} value={row.Attendance_Status} onChange={e => mark([row.Candidate_ID], e.target.value as BatchCandidate['Attendance_Status'])} className="border border-slate-200 rounded-lg px-2 py-1.5 text-xs bg-white">
                             <option value="NOT_MARKED">Not marked</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option>
@@ -281,7 +307,8 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
           {batch && (
             <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-black text-slate-900 flex items-center gap-2 mr-auto"><UserPlus className="w-4 h-4 text-blue-700" />Add candidates ({free.length} without a batch)</h3>
+                <h3 className="font-black text-slate-900 flex items-center gap-2 mr-auto"><UserPlus className="w-4 h-4 text-blue-700" />Add candidates ({free.length} {movesOthers ? 'can be added' : 'without a batch'})</h3>
+                {pasted === null && <label className="text-sm inline-flex items-center gap-2"><input type="checkbox" checked={movesOthers} onChange={e => { setMovesOthers(e.target.checked); setChosen([]); }} />Also show people in other batches</label>}
                 <button type="button" onClick={() => setPasted(pasted === null ? '' : null)} className={button}>{pasted === null ? 'Paste a list' : 'Choose from the list'}</button>
               </div>
               {pasted !== null ? (
@@ -307,7 +334,7 @@ export const BatchManagement: React.FC<{ onChange: () => void }> = ({ onChange }
                           <tr key={c.Candidate_ID} className="border-t border-slate-100">
                             <td className="p-3"><input type="checkbox" aria-label={`Choose ${c.Full_Name}`} checked={chosen.includes(c.Candidate_ID)} onChange={() => setChosen(ids => (ids.includes(c.Candidate_ID) ? ids.filter(id => id !== c.Candidate_ID) : [...ids, c.Candidate_ID]))} /></td>
                             <td className="p-3"><span className="font-bold text-slate-900">{c.Full_Name}</span><span className="block text-xs text-slate-600">{c.Primary_Email}</span></td>
-                            <td className="p-3 text-xs">{c.College_Name}<br />{c.Department}</td>
+                            <td className="p-3 text-xs">{c.College_Name}<br />{c.Department}{batchNameOf.has(c.Candidate_ID) && <b className="block">Now in {batchNameOf.get(c.Candidate_ID)}</b>}</td>
                           </tr>
                         ))}
                         {matches.length === 0 && <tr><td colSpan={3} className="p-8 text-center text-slate-600">{free.length === 0 ? 'Every candidate is in a batch.' : 'No candidates match.'}</td></tr>}

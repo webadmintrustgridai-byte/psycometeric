@@ -157,8 +157,8 @@ test('extra time moves the deadline, and a late submission is measured by the se
   assert.ok(late >= 299 && late <= 301, String(late));
 });
 
-test('question edits keep their set and weights, and a deleted question is hidden', () => {
-  const { app, ok, batch, portal } = setup();
+test('question edits keep their set and weights, the key stays on the server, and a deleted question is hidden', () => {
+  const { app, ok, batch, portal, read } = setup();
   ok({ action: 'createBatch', batch: batch('B1') });
   ok({ action: 'assignCandidatesToBatch', batchId: 'B1', candidateIds: ['C1'] });
   const question = { Question_ID: 'Q1', Assessment_ID: APTITUDE, Set_Code: 'SET_B', Question_Text: '=2+2 is?', Option_A: '4', Option_B: '10:30', Option_C: '-1', Option_D: '=9', Correct_Answer: 'A', Option_Weights: { A: 5, B: 2, C: 1, D: 1 } };
@@ -167,7 +167,9 @@ test('question edits keep their set and weights, and a deleted question is hidde
   const [mine, ...others] = portal('C1').questions;
   assert.equal(others.length, 0);
   assert.deepEqual([mine.Question_Text, mine.Option_A, mine.Option_B, mine.Option_C, mine.Option_D], ['=2+2 is?', '4', '10:30', '-1', '=9']);
-  assert.deepEqual(mine.Option_Weights, question.Option_Weights);
+  assert.deepEqual([mine.Correct_Answer, mine.Option_Weights, mine.Explanation], [undefined, undefined, undefined]);
+  const stored = read({ action: 'getAdminSnapshot' }).questions.find(q => q.Question_ID === 'Q1');
+  assert.deepEqual([stored.Correct_Answer, stored.Option_Weights], ['A', question.Option_Weights]);
   ok({ action: 'deleteQuestion', questionId: 'APT_B05' });
   assert.ok(portal('C1').questions.some(q => q.Question_ID === 'APT_B05' && q.Question_Status === 'ARCHIVED'));
   assert.ok(!app.sheet('DB_6_Question_Bank').rows.flat().some(cell => cell instanceof Formula));

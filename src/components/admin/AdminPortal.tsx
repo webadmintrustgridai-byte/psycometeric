@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiService, SYNC_REFUSED_EVENT, SyncProblem } from '../../services/apiService';
-import { Candidate, CONSOLIDATED_ASSESSMENTS, formatSetLabel } from '../../types';
-import { currentAttempt, isFinished } from '../../utils/attempts';
+import { Candidate } from '../../types';
 import { RecruiterDashboard } from '../recruiter/RecruiterDashboard';
 import { CandidateDetailModal } from '../recruiter/CandidateDetailModal';
 import { QuestionBankManager } from './QuestionBankManager';
@@ -10,21 +9,28 @@ import { AssessmentSets } from './AssessmentSets';
 import { LiveMonitor } from './LiveMonitor';
 import { EvaluationView } from './EvaluationView';
 import { ResultsAnalysis } from './ResultsAnalysis';
+import { ProgressDashboard } from './ProgressDashboard';
+import { AiQuestions } from './AiQuestions';
+import { AiAgents } from './AiAgents';
+import { Invitations } from './Invitations';
 import {
-  Activity, BarChart3, BookOpen, Boxes, ClipboardCheck, Layers3, LayoutDashboard, RefreshCw, Search, Stethoscope, Users, X
+  Activity, BarChart3, BookOpen, Bot, Boxes, ClipboardCheck, Layers3, LayoutDashboard, Mail, RefreshCw, Sparkles, Stethoscope, Users, X
 } from 'lucide-react';
 
-type AdminTab = 'DASHBOARD' | 'LIVE' | 'CANDIDATES' | 'BATCHES' | 'SETS' | 'QUESTIONS' | 'EVALUATION' | 'RESULTS';
+type AdminTab = 'DASHBOARD' | 'LIVE' | 'CANDIDATES' | 'BATCHES' | 'SETS' | 'QUESTIONS' | 'AI_QUESTIONS' | 'INVITATIONS' | 'EVALUATION' | 'RESULTS' | 'AGENTS';
 
 const TABS: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
   { id: 'DASHBOARD', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: 'LIVE', label: 'Live Tests', icon: <Activity className="w-4 h-4" /> },
-  { id: 'CANDIDATES', label: 'Candidates', icon: <Users className="w-4 h-4" /> },
+  { id: 'CANDIDATES', label: 'Candidate Database', icon: <Users className="w-4 h-4" /> },
   { id: 'BATCHES', label: 'Batch Management', icon: <Boxes className="w-4 h-4" /> },
   { id: 'SETS', label: 'Assessment Sets', icon: <Layers3 className="w-4 h-4" /> },
   { id: 'QUESTIONS', label: 'Question Bank', icon: <BookOpen className="w-4 h-4" /> },
+  { id: 'AI_QUESTIONS', label: 'AI Questions', icon: <Sparkles className="w-4 h-4" /> },
+  { id: 'INVITATIONS', label: 'Invitations', icon: <Mail className="w-4 h-4" /> },
   { id: 'EVALUATION', label: 'Assessment Evaluation', icon: <ClipboardCheck className="w-4 h-4" /> },
-  { id: 'RESULTS', label: 'Results & Analysis', icon: <BarChart3 className="w-4 h-4" /> }
+  { id: 'RESULTS', label: 'Results & Analysis', icon: <BarChart3 className="w-4 h-4" /> },
+  { id: 'AGENTS', label: 'AI Agents', icon: <Bot className="w-4 h-4" /> }
 ];
 
 export const AdminPortal: React.FC = () => {
@@ -73,35 +79,6 @@ export const AdminPortal: React.FC = () => {
     const timer = setInterval(() => { if (!document.hidden) void sync(); }, activeTab === 'LIVE' ? 30_000 : 90_000);
     return () => clearInterval(timer);
   }, [activeTab, sync]);
-
-  const candidates = ApiService.getCandidates();
-  const batches = ApiService.getBatches();
-  const batchCandidates = ApiService.getBatchCandidates();
-  const attempts = ApiService.getAttempts();
-
-  const stats = useMemo(() => {
-    const completedCounts = candidates.map(candidate => CONSOLIDATED_ASSESSMENTS.filter(a =>
-      isFinished(currentAttempt(attempts, candidate.Candidate_ID, a.assessmentId))).length);
-    const completed = (assessmentId: string) =>
-      candidates.filter(c => isFinished(currentAttempt(attempts, c.Candidate_ID, assessmentId))).length;
-    const countOf = (n: number) => completedCounts.filter(count => count === n).length;
-    return {
-      totalRegistered: candidates.length,
-      assigned: new Set(batchCandidates.map(r => r.Candidate_ID)).size,
-      batches: batches.length,
-      attended: batchCandidates.filter(r => r.Attendance_Status === 'PRESENT').length,
-      absent: batchCandidates.filter(r => r.Attendance_Status === 'ABSENT').length,
-      assessment1: completed('ASM_COMPREHENSION'),
-      assessment2: completed('ASM_APTITUDE'),
-      assessment3: completed('ASM_EI_SITUATIONAL'),
-      allThree: countOf(3),
-      two: countOf(2),
-      one: countOf(1),
-      notStarted: countOf(0)
-    };
-    // The lists are read from storage, so only a new revision can change them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision]);
 
   const checkData = async () => {
     setDataCheck(['Checking…']);
@@ -158,18 +135,20 @@ export const AdminPortal: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'DASHBOARD' && (
-        <DashboardView candidates={candidates} batches={batches} batchCandidates={batchCandidates} attempts={attempts} stats={stats} />
-      )}
+      {activeTab === 'DASHBOARD' && <ProgressDashboard />}
       {activeTab === 'LIVE' && <LiveMonitor onChange={refresh} />}
       {activeTab === 'CANDIDATES' && (
-        <RecruiterDashboard revision={revision} isSyncing={isSyncing} onSync={sync} onChange={refresh} onOpenCandidateDrawer={setSelectedCandidate} />
+        <RecruiterDashboard revision={revision} onChange={refresh} onOpenCandidateDrawer={setSelectedCandidate} />
       )}
       {activeTab === 'BATCHES' && <BatchManagement onChange={refresh} />}
       {activeTab === 'SETS' && <AssessmentSets onChange={refresh} />}
       {activeTab === 'QUESTIONS' && <QuestionBankManager revision={revision} onChange={refresh} />}
+      {activeTab === 'AI_QUESTIONS' && <AiQuestions onChange={refresh} />}
+      {activeTab === 'INVITATIONS' && <Invitations />}
       {activeTab === 'EVALUATION' && <EvaluationView onChange={refresh} />}
       {activeTab === 'RESULTS' && <ResultsAnalysis revision={revision} />}
+
+      {activeTab === 'AGENTS' && <AiAgents onChange={refresh} />}
 
       {selectedCandidate && (
         <CandidateDetailModal
@@ -179,147 +158,6 @@ export const AdminPortal: React.FC = () => {
           onCandidateUpdated={refresh}
         />
       )}
-    </div>
-  );
-};
-
-interface DashboardProps {
-  candidates: Candidate[];
-  batches: any[];
-  batchCandidates: any[];
-  attempts: any[];
-  stats: Record<string, number>;
-}
-
-const DashboardView: React.FC<DashboardProps> = ({ candidates, batches, batchCandidates, attempts, stats }) => {
-  const [batchFilter, setBatchFilter] = useState('');
-  const [setFilter, setSetFilter] = useState('');
-  const [labFilter, setLabFilter] = useState('');
-  const [dateFilter, setDateFilter] = useState('');
-  const [attendanceFilter, setAttendanceFilter] = useState('');
-  const [completionFilter, setCompletionFilter] = useState('');
-  const [search, setSearch] = useState('');
-
-  const rows = candidates.map(candidate => {
-    const row = batchCandidates.find(r => r.Candidate_ID === candidate.Candidate_ID);
-    const batch = batches.find(b => b.Batch_ID === row?.Batch_ID);
-    const statuses = CONSOLIDATED_ASSESSMENTS.map(({ assessmentId: id }) => {
-      const attempt = currentAttempt(attempts, candidate.Candidate_ID, id);
-      if (!attempt) return 'Pending';
-      return isFinished(attempt) ? `${attempt.Score}/${attempt.Total_Marks}` : 'In progress';
-    });
-    const completedCount = statuses.filter(status => status.includes('/')).length;
-    return { candidate, batch, row, statuses, completedCount };
-  });
-
-  const filtered = rows.filter(row => {
-    const term = search.toLowerCase();
-    if (term && !row.candidate.Full_Name.toLowerCase().includes(term) && !row.candidate.Candidate_ID.toLowerCase().includes(term)) return false;
-    if (batchFilter && row.batch?.Batch_ID !== batchFilter) return false;
-    if (setFilter && row.row?.Assigned_Set !== setFilter) return false;
-    if (labFilter && row.batch?.Laboratory_Name !== labFilter) return false;
-    if (dateFilter && row.batch?.Assessment_Date !== dateFilter) return false;
-    if (attendanceFilter && row.row?.Attendance_Status !== attendanceFilter) return false;
-    if (completionFilter === 'ZERO' && row.completedCount !== 0) return false;
-    if (completionFilter === 'ONE' && row.completedCount !== 1) return false;
-    if (completionFilter === 'TWO' && row.completedCount !== 2) return false;
-    if (completionFilter === 'ALL' && row.completedCount !== 3) return false;
-    return true;
-  });
-
-  const kpis = [
-    ['Total Registered Candidates', stats.totalRegistered],
-    ['Total Assigned Candidates', stats.assigned],
-    ['Total Batches', stats.batches],
-    ['Total Candidates Attended', stats.attended],
-    ['Total Candidates Absent', stats.absent],
-    ['Assessment 1 Completed', stats.assessment1],
-    ['Assessment 2 Completed', stats.assessment2],
-    ['Assessment 3 Completed', stats.assessment3],
-    ['All Three Assessments Completed', stats.allThree],
-    ['Two Assessments Completed', stats.two],
-    ['One Assessment Completed', stats.one],
-    ['Assessments Not Started', stats.notStarted]
-  ];
-
-  const labNames = Array.from(new Set(batches.map(b => b.Laboratory_Name).filter(Boolean)));
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
-        {kpis.map(([label, value]) => (
-          <div key={String(label)} className="bg-white border border-slate-200 rounded-2xl p-4">
-            <p className="text-xs font-bold text-slate-600">{label}</p>
-            <p className="text-2xl font-black text-slate-900 mt-2">{value}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <h2 className="font-black text-slate-900">Candidate completion monitoring</h2>
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search candidate" aria-label="Search candidate" className="pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-sm" />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2 mb-4">
-          <select aria-label="Filter by batch" value={batchFilter} onChange={e => setBatchFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
-            <option value="">All batches</option>
-            {batches.map(batch => <option key={batch.Batch_ID} value={batch.Batch_ID}>{batch.Batch_Name}</option>)}
-          </select>
-          <select aria-label="Filter by set" value={setFilter} onChange={e => setSetFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
-            <option value="">All sets</option>
-            {ApiService.getAssessmentSets().map(set => <option key={set.Set_ID} value={set.Set_Code}>{set.Set_Name}</option>)}
-          </select>
-          <select aria-label="Filter by lab" value={labFilter} onChange={e => setLabFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
-            <option value="">All laboratories</option>
-            {labNames.map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
-          <input type="date" aria-label="Filter by date" value={dateFilter} onChange={e => setDateFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs" />
-          <select aria-label="Filter by attendance" value={attendanceFilter} onChange={e => setAttendanceFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
-            <option value="">Attendance</option>
-            <option value="PRESENT">Present</option>
-            <option value="ABSENT">Absent</option>
-            <option value="NOT_MARKED">Not marked</option>
-          </select>
-          <select aria-label="Filter by completed assessments" value={completionFilter} onChange={e => setCompletionFilter(e.target.value)} className="border border-slate-200 rounded-xl px-2 py-2 text-xs">
-            <option value="">Completion</option>
-            <option value="ZERO">0 assessments</option>
-            <option value="ONE">1 assessment</option>
-            <option value="TWO">2 assessments</option>
-            <option value="ALL">All 3 assessments</option>
-          </select>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-xs text-slate-600">
-              <tr>
-                <th className="p-3 text-left">Candidate</th>
-                <th className="p-3 text-left">Batch</th>
-                <th className="p-3 text-left">Set</th>
-                <th className="p-3 text-left">Assessment 1</th>
-                <th className="p-3 text-left">Assessment 2</th>
-                <th className="p-3 text-left">Assessment 3</th>
-                <th className="p-3 text-left">Completion</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 && <tr><td colSpan={7} className="p-10 text-center text-slate-600">No candidates match.</td></tr>}
-              {filtered.map(row => (
-                <tr key={row.candidate.Candidate_ID} className="border-t border-slate-100">
-                  <td className="p-3"><span className="font-bold">{row.candidate.Full_Name}</span><span className="block text-xs text-slate-600">{row.candidate.Candidate_ID}</span></td>
-                  <td className="p-3">{row.batch?.Batch_Name || '-'}</td>
-                  <td className="p-3">{formatSetLabel(row.row?.Assigned_Set) || '-'}</td>
-                  {row.statuses.map((status, index) => <td key={`${row.candidate.Candidate_ID}-${index}`} className="p-3">{status}</td>)}
-                  <td className="p-3 font-bold">{row.completedCount}/3</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

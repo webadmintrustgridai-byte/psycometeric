@@ -12,6 +12,23 @@ This guide provides instructions to connect Google Sheets and Google Apps Script
 
 ---
 
+## Updating to version 6.1.0
+
+Follow the same six steps as for version 6.0.0 below, with the new `AllInOneCode.gs`. Script first, web app second.
+
+New tabs: `DB_21_Set_Versions`, `DB_22_AI_Question_Drafts`, `DB_23_AI_Agents`, `DB_24_AI_Agent_Runs` and `DB_25_Communications`. New columns are added at the end of existing tabs. Existing rows, IDs and accounts stay as they are.
+
+**Candidate emails are off.** Invitations and reminders go through every step, but nobody receives one. To switch them on:
+
+1. In Apps Script, open **Project Settings > Script Properties** and add `CANDIDATE_EMAIL_MODE` with the value `LIVE`.
+2. For reminders that go out by themselves, open **Triggers > Add Trigger**. Choose the function `sendDueMessages`, the event source **Time-driven**, **Hour timer** and **Every hour**, then save.
+
+To switch them off again, delete the property.
+
+**AI questions** need three settings in Vercel, then a new deployment: `AI_PROVIDER` (`gemini` or `openai`), `AI_API_KEY` and `AI_MODEL`. See `.env.example`. Without them, everything else works.
+
+---
+
 ## Updating to version 6.0.0
 
 Do these steps in this order, when no assessment is running. The new script works with the old web app, but the new web app needs the new script to share batches, sets and answers between computers.

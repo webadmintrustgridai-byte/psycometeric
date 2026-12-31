@@ -27,7 +27,7 @@ async function loadRules() {
   return globalThis.__centralOptions.actions;
 }
 
-export async function createBackend({ knows = () => true } = {}) {
+export async function createBackend({ knows = () => true, openAccount = async () => ({ candidateId: 'account', status: 'created' }) } = {}) {
   const app = loadScript({ properties: { CENTRAL_SYNC_SECRET: SECRET, EMAIL_ALERT_MODE: 'OFF' } });
   const rules = await loadRules();
   const log = [];
@@ -40,10 +40,12 @@ export async function createBackend({ knows = () => true } = {}) {
     const candidate = admin ? null : user;
     if (rule.access === 'admin' && !admin) return { status: 403, body: { success: false, message: 'Administrator access is required.' } };
     try {
-      const helpers = { openAccount: async () => ({ candidateId: 'account' }) };
+      const helpers = { openAccount };
       const prepared = (await rule.prepare?.(payload, { candidate, admin, helpers })) ?? {};
       const final = prepared.payload ?? payload;
       log.push(final);
+      const answer = rule.read && (await rule.answer?.(final, { candidate, admin, helpers }));
+      if (answer) return { status: 200, body: answer };
       if (!knows(final.action)) return { status: 200, body: { success: false, error: 'INVALID_ACTION', message: 'Unsupported API action' } };
       if (!rule.read) return { status: 200, body: app.post(final) };
       const reply = app.get(final);

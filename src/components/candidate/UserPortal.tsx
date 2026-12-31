@@ -31,11 +31,13 @@ const BUTTON_TEXT: Record<CandidateAssessmentStatus, string> = {
 };
 
 const formatSchedule = (batch: NonNullable<CandidateDashboard['batch']>): string => {
-  const date = new Date(`${batch.date}T${batch.startTime}`);
-  const day = Number.isNaN(date.getTime())
-    ? batch.date
-    : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-  return `${day}, ${batch.startTime} to ${batch.endTime}`;
+  const day = (value: string) => {
+    const date = new Date(`${value}T00:00`);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  };
+  return batch.endDate === batch.date
+    ? `${day(batch.date)}, ${batch.startTime} to ${batch.endTime}`
+    : `${day(batch.date)}, ${batch.startTime} to ${day(batch.endDate)}, ${batch.endTime}`;
 };
 
 /** For example "2 h 5 min". */
@@ -198,6 +200,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({ candidateId, routeSetCod
         </div>
       )}
 
+      {dashboard.isClosed && (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900">
+          Your access to the assessments is closed at the moment. Please contact your assessment coordinator.
+        </div>
+      )}
       {!batch && !isLoading && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900">
           You have not been assigned to a batch yet. Your assessments will unlock once the assessment coordinator assigns you.

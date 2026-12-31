@@ -34,6 +34,7 @@ import {
   AssessmentBatch,
   BatchCandidate,
   CandidateDashboard,
+  CandidateLogin,
   CandidateAssessmentStatus,
   CONSOLIDATED_ASSESSMENTS
 } from '../types';
@@ -52,6 +53,7 @@ import {
 } from '../data/initialSeedData';
 import { ADMIN_ALERT_EMAIL } from '../config';
 import { ScoringEngine } from './scoringEngine';
+import { readConfig, selectPaper, SetConfig } from '../utils/setConfig';
 import { AuthenticatorSetup, centralAuth, CentralReply, CentralStepName, CentralUser } from './central-client';
 
 const STORAGE_KEYS = {
@@ -80,6 +82,7 @@ const STORAGE_KEYS = {
   ,UPLOADED_BATCHES: 'tg_uploaded_batches_v1'
   ,CLOCK_OFFSET: 'tg_clock_offset_v1'
   ,TEST_VIEW: 'tg_test_view_v1'
+  ,LOGINS: 'tg_candidate_logins_v1'
 };
 
 // Automatic cleanup of legacy cached seed data
@@ -128,6 +131,18 @@ export const serverNow = (): number => Date.now() + (Number(loadStorage(STORAGE_
 
 /** Batch dates and times are in India time, on every computer. */
 export const indiaTime = (date: string, time: string): number => new Date(`${date}T${time}:00+05:30`).getTime();
+
+/** When the assessment of a batch opens and closes. */
+export const batchWindow = (batch: Pick<AssessmentBatch, 'Assessment_Date' | 'Start_Time' | 'End_Date' | 'End_Time'>) => ({
+  opens: indiaTime(batch.Assessment_Date, batch.Start_Time),
+  closes: indiaTime(batch.End_Date || batch.Assessment_Date, batch.End_Time)
+});
+
+/** For example "2026-12-31, 09:00 to 12:00", or both dates when they differ. */
+export const windowText = (batch: Pick<AssessmentBatch, 'Assessment_Date' | 'Start_Time' | 'End_Date' | 'End_Time'>): string =>
+  batch.End_Date && batch.End_Date !== batch.Assessment_Date
+    ? `${batch.Assessment_Date} ${batch.Start_Time} to ${batch.End_Date} ${batch.End_Time}`
+    : `${batch.Assessment_Date}, ${batch.Start_Time} to ${batch.End_Time}`;
 
 export const indiaToday = (): string => new Date(serverNow() + 5.5 * 3600_000).toISOString().slice(0, 10);
 
@@ -185,7 +200,8 @@ function checkBatch(batch: Omit<AssessmentBatch, 'Batch_ID' | 'Created_At' | 'Up
   if (!(batch.Maximum_Capacity >= 1)) throw new Error('Maximum capacity must be at least 1.');
   if (batch.Maximum_Capacity < members) throw new Error(`This batch already has ${members} candidates.`);
   if (!batch.Assessment_Date) throw new Error('Choose the assessment date.');
-  if (batch.End_Time <= batch.Start_Time) throw new Error('The end time must be after the start time.');
+  const { opens, closes } = batchWindow(batch);
+  if (!(closes > opens)) throw new Error('The end time must be after the start time.');
 }
 
 export const ApiService = {
@@ -363,6 +379,7 @@ export const ApiService = {
     ]);
     saveStorage(STORAGE_KEYS.ATTEMPTS, byStartTime(data.attempts));
     saveStorage(STORAGE_KEYS.RESULTS, data.results);
+    saveStorage(STORAGE_KEYS.LOGINS, data.logins || {});
 
     if (localSets.length > 0 || localBatches.length > 0) {
       saveStorage(STORAGE_KEYS.UPLOADED_BATCHES, [...uploaded, ...localSets.map(set => set.Set_ID), ...localIds]);
@@ -395,6 +412,9 @@ export const ApiService = {
     this.applyLiveState(data.liveState);
     this.applyQuestionEdits(data.questions);
     // Replacing whole lists also removes what an earlier user of this computer left behind.
+    // An older Apps Script does not send the set. The standard settings apply then.
+    if (data.set) saveStorage(STORAGE_KEYS.ASSESSMENT_SETS, [data.set]);
+    if (data.accountStatus) this.mergeCandidates([{ Candidate_ID: candidateId, Account_Status: data.accountStatus }]);
     saveStorage(STORAGE_KEYS.BATCHES, data.batch ? [data.batch] : []);
     saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, data.batchCandidate ? [data.batchCandidate] : []);
     saveStorage(STORAGE_KEYS.ASSIGNMENTS, data.assignments);
@@ -1466,9 +1486,19 @@ export const ApiService = {
     return all.filter(q => q.Assessment_ID === assessmentId && (q.Set_Code || 'SET_A') === (setCode || 'SET_A'));
   },
 
-  /** The questions a candidate answers. Drafts are left out. */
-  getTestQuestions(assessmentId: string, setCode?: QuestionSetCode): QuestionBankItem[] {
-    return this.getQuestionBank(assessmentId, setCode).filter(q => q.Question_Status !== 'DRAFT');
+  /** The questions a candidate answers, as the set asks for them. Drafts are left out. */
+  getTestQuestions(assessmentId: string, setCode?: QuestionSetCode, attemptId?: string): QuestionBankItem[] {
+    const published = this.getQuestionBank(assessmentId, setCode).filter(q => q.Question_Status !== 'DRAFT');
+    return selectPaper(published, this.getSetConfig(setCode || 'SET_A')[assessmentId], attemptId);
+  },
+
+  getSetConfig(setCode: QuestionSetCode): SetConfig {
+    return readConfig(this.getAssessmentSets().find(s => s.Set_Code === setCode));
+  },
+
+  /** When each candidate signed in, by candidate ID. */
+  getLogins(): Record<string, CandidateLogin> {
+    return loadStorage<Record<string, CandidateLogin>>(STORAGE_KEYS.LOGINS, {});
   },
 
   createQuestion(question: QuestionBankItem): QuestionBankItem {
@@ -1604,11 +1634,18 @@ export const ApiService = {
     const index = batches.findIndex(b => b.Batch_ID === batchId);
     if (index === -1) throw new Error('Batch not found.');
     checkBatch({ ...batches[index], ...updates }, this.getBatchCandidates(batchId).length);
+    const previousSet = batches[index].Set_Code;
     batches[index] = { ...batches[index], ...updates, Updated_At: new Date().toISOString() };
     saveStorage(STORAGE_KEYS.BATCHES, batches);
-    if (updates.Assessment_Date || updates.Start_Time || updates.End_Time) {
+    const isNewSet = Boolean(updates.Set_Code && updates.Set_Code !== previousSet);
+    if (isNewSet) {
+      saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, this.getBatchCandidates().map(row =>
+        row.Batch_ID === batchId ? { ...row, Assigned_Set: batches[index].Set_Code } : row));
+    }
+    if (updates.Assessment_Date || updates.Start_Time || updates.End_Time || isNewSet) {
       const candidateIds = this.getBatchCandidates(batchId).map(row => row.Candidate_ID);
       const assignments = this.getAssignments();
+      const papers = this.getSetConfig(batches[index].Set_Code);
       candidateIds.forEach(candidateId => {
         assignments.forEach((assignment, assignmentIndex) => {
           if (assignment.Candidate_ID === candidateId) {
@@ -1616,7 +1653,8 @@ export const ApiService = {
               ...assignment,
               Scheduled_Date: batches[index].Assessment_Date,
               Scheduled_Start_Time: batches[index].Start_Time,
-              Duration_Minutes: assignment.Duration_Minutes
+              Set_Code: batches[index].Set_Code,
+              Duration_Minutes: (isNewSet && papers[assignment.Assessment_ID]?.durationMinutes) || assignment.Duration_Minutes
             };
           }
         });
@@ -1632,13 +1670,20 @@ export const ApiService = {
     return batchId ? rows.filter(row => row.Batch_ID === batchId) : rows;
   },
 
-  assignCandidatesToBatch(batchId: string, candidateIds: string[]): AssessmentBatch {
+  /** With move, people leave the batch they are in now. */
+  assignCandidatesToBatch(batchId: string, candidateIds: string[], move = false): AssessmentBatch {
     const batch = this.getBatches().find(b => b.Batch_ID === batchId);
     if (!batch) throw new Error('Batch not found.');
     if (batch.Status !== 'ACTIVE') throw new Error('Activate the batch before assigning candidates.');
 
-    const existing = this.getBatchCandidates();
     const uniqueIds = Array.from(new Set(candidateIds));
+    if (move && this.getAttempts().some(a => a.Attempt_Status === 'IN_PROGRESS' && uniqueIds.includes(a.Candidate_ID))) {
+      throw new Error('One of these candidates is taking an assessment now and cannot be moved.');
+    }
+    if (this.getCandidates().some(c => uniqueIds.includes(c.Candidate_ID) && c.Account_Status?.toUpperCase() === 'INACTIVE')) {
+      throw new Error('One or more of these candidates are deactivated. Activate them first.');
+    }
+    const existing = this.getBatchCandidates().filter(row => !move || row.Batch_ID === batchId || !uniqueIds.includes(row.Candidate_ID));
     const alreadyAssigned = existing.filter(row =>
       row.Batch_ID !== batchId &&
       uniqueIds.includes(row.Candidate_ID)
@@ -1669,6 +1714,7 @@ export const ApiService = {
     });
     saveStorage(STORAGE_KEYS.BATCH_CANDIDATES, updated);
 
+    const papers = this.getSetConfig(batch.Set_Code);
     const assignments = this.getAssignments();
     this.getAssessmentMaster().forEach(assessment => {
       uniqueIds.forEach(candidateId => {
@@ -1680,7 +1726,7 @@ export const ApiService = {
           Set_Code: batch.Set_Code,
           Scheduled_Date: batch.Assessment_Date,
           Scheduled_Start_Time: batch.Start_Time,
-          Duration_Minutes: assessment.Duration_Minutes,
+          Duration_Minutes: papers[assessment.Assessment_ID].durationMinutes,
           Assignment_Status: 'SCHEDULED',
           Approved_By: 'ADM_001',
           Attempt_Allowed: 1,
@@ -1691,12 +1737,13 @@ export const ApiService = {
       });
     });
     saveStorage(STORAGE_KEYS.ASSIGNMENTS, assignments);
-    this.syncToGas('assignCandidatesToBatch', this.assignmentRequest(batch, uniqueIds));
+    this.syncToGas('assignCandidatesToBatch', { ...this.assignmentRequest(batch, uniqueIds), ...(move && { move }) });
     return batch;
   },
 
   assignmentRequest(batch: AssessmentBatch, candidateIds: string[]) {
-    const durations = Object.fromEntries(this.getAssessmentMaster().map(a => [a.Assessment_ID, a.Duration_Minutes]));
+    const papers = this.getSetConfig(batch.Set_Code);
+    const durations = Object.fromEntries(this.getAssessmentMaster().map(a => [a.Assessment_ID, papers[a.Assessment_ID].durationMinutes]));
     return { batchId: batch.Batch_ID, candidateIds, setCode: batch.Set_Code, durations };
   },
 
@@ -1733,8 +1780,8 @@ export const ApiService = {
     const batch = this.getCandidateBatch(candidateId);
     const attempts = this.getAttempts().filter(a => a.Candidate_ID === candidateId);
     const now = serverNow();
-    const opensAt = batch ? indiaTime(batch.Assessment_Date, batch.Start_Time) : NaN;
-    const closesAt = batch ? indiaTime(batch.Assessment_Date, batch.End_Time) : NaN;
+    const { opens: opensAt, closes: closesAt } = batch ? batchWindow(batch) : { opens: NaN, closes: NaN };
+    const isClosed = this.getCandidateById(candidateId)?.Account_Status?.toUpperCase() === 'INACTIVE';
     const assignments = this.getAssignmentsForCandidate(candidateId);
 
     const assessments = this.getAssessmentMaster().map((assessment, index) => {
@@ -1745,7 +1792,7 @@ export const ApiService = {
       const assignment = assignments.find(a => a.Assessment_ID === assessment.Assessment_ID);
       if (isFinished(attempt) && !assignment?.Retake_Approved) status = 'COMPLETED';
       else if (attempt?.Attempt_Status === 'IN_PROGRESS') status = 'IN_PROGRESS';
-      else if (batch?.Status === 'ACTIVE' && this.isAssessmentLive(assessment.Assessment_ID)) {
+      else if (!isClosed && batch?.Status === 'ACTIVE' && this.isAssessmentLive(assessment.Assessment_ID)) {
         if (now < opensAt) status = 'NOT_STARTED';
         else if (now < closesAt) status = 'AVAILABLE';
       }
@@ -1761,12 +1808,14 @@ export const ApiService = {
     });
 
     return {
+      isClosed,
       batch: batch && {
         name: batch.Batch_Name,
         laboratory: batch.Laboratory_Name,
         date: batch.Assessment_Date,
         startTime: batch.Start_Time,
         endTime: batch.End_Time,
+        endDate: batch.End_Date || batch.Assessment_Date,
         opensInSeconds: Math.round((opensAt - now) / 1000),
         closesInSeconds: Math.round((closesAt - now) / 1000)
       },
@@ -2103,7 +2152,8 @@ export const ApiService = {
     }
 
     const resolvedSetCode: QuestionSetCode = setCode || assign?.Set_Code || 'SET_A';
-    const questionCount = this.getTestQuestions(assessmentId, resolvedSetCode).length;
+    const paperQuestions = this.getTestQuestions(assessmentId, resolvedSetCode);
+    const questionCount = paperQuestions.length;
     if (questionCount === 0) {
       throw new Error('This assessment has no questions yet. Please tell your assessment coordinator.');
     }
@@ -2144,7 +2194,7 @@ export const ApiService = {
       Total_Questions: questionCount,
       Answered_Questions: 0,
       Score: 0,
-      Total_Marks: questionCount,
+      Total_Marks: paperQuestions.reduce((sum, q) => sum + (assessmentId === 'ASM_EI_SITUATIONAL' ? 1 : q.Marks || 1), 0),
       Submission_Type: 'MANUAL',
       Retake_Number: latestAttempt ? (latestAttempt.Retake_Number || 0) + 1 : 0
     };
@@ -2310,7 +2360,7 @@ export const ApiService = {
     });
 
     // Load official questions for the EXACT paper set taken (SET_A, SET_B, or SET_C)
-    const questions = this.getTestQuestions(assessmentId, activeSet);
+    const questions = this.getTestQuestions(assessmentId, activeSet, attemptId);
 
     // Run authoritative scoring engine
     const calculation = ScoringEngine.calculateAssessmentScore(
@@ -2400,6 +2450,7 @@ export const ApiService = {
         sectionName: q.Section_Name || 'General',
         selectedAnswer: selected || '-',
         correctAnswer: q.Correct_Answer,
+        marks: assessmentId === 'ASM_EI_SITUATIONAL' ? 1 : q.Marks || 1,
         isCorrect,
         marksAwarded
       };
@@ -2486,9 +2537,12 @@ export const ApiService = {
     return { attempt, calculation };
   },
 
+  getAllResults(): AssessmentResult[] {
+    return loadStorage<AssessmentResult[]>(STORAGE_KEYS.RESULTS, []);
+  },
+
   getAssessmentResults(candidateId: string): AssessmentResult[] {
-    const list = loadStorage<AssessmentResult[]>(STORAGE_KEYS.RESULTS, []);
-    return list.filter(r => r.Candidate_ID === candidateId);
+    return this.getAllResults().filter(r => r.Candidate_ID === candidateId);
   },
 
   // ==========================================

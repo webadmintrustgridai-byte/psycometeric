@@ -4,61 +4,28 @@
  */
 
 import React, { useState } from 'react';
-import { Candidate, CONSOLIDATED_ASSESSMENTS, formatSetLabel } from '../../types';
+import { Candidate, CONSOLIDATED_ASSESSMENTS } from '../../types';
 import { ApiService, indiaToday } from '../../services/apiService';
 import { currentAttempt, isFinished, percentOf } from '../../utils/attempts';
-import { downloadCsv } from '../../utils/csv';
+import { CandidateDatabase } from '../admin/CandidateDatabase';
 import { CandidateRegistrationModal } from '../candidate/CandidateRegistrationModal';
 import { CandidateDetailModal } from './CandidateDetailModal';
-import {
-  Users,
-  BrainCircuit,
-  Search,
-  UserPlus,
-  Eye,
-  CheckCircle2,
-  Clock,
-  Award,
-  Calendar,
-  RotateCcw,
-  Download,
-  Filter,
-  Check,
-  X,
-  ShieldCheck,
-  Building,
-  GraduationCap,
-  PlayCircle,
-  Sliders,
-  Trash2,
-  RefreshCw
-} from 'lucide-react';
+import { Calendar, PlayCircle, RotateCcw } from 'lucide-react';
 
 interface RecruiterDashboardProps {
   /** Changes whenever the stored data changed. */
   revision: number;
-  isSyncing: boolean;
-  onSync: () => Promise<void>;
   onChange: () => void;
   onOpenCandidateDrawer: (candidate: Candidate) => void;
 }
 
 export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
-  isSyncing,
-  onSync,
   onChange
 }) => {
   const candidates = ApiService.getCandidates();
   const assignments = ApiService.getAssignments();
   const attempts = ApiService.getAttempts();
   const assessmentMaster = ApiService.getAssessmentMaster();
-
-  // Search & Filter State
-  const [searchQuery, setSearchQuery] = useState('');
-  const [collegeFilter, setCollegeFilter] = useState('ALL');
-  const [deptFilter, setDeptFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
 
   // Modals State
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
@@ -114,28 +81,6 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
   const averageScore = percents.length > 0 ? `${Math.round(percents.reduce((a, b) => a + b, 0) / percents.length)}%` : '-';
   const highestScore = percents.length > 0 ? `${Math.max(...percents)}%` : '-';
 
-  // Available unique filters
-  const uniqueColleges = Array.from(new Set(candidates.map(c => c.College_Name).filter(Boolean)));
-  const uniqueDepts = Array.from(new Set(candidates.map(c => c.Department).filter(Boolean)));
-  const uniqueYears = Array.from(new Set(candidates.map(c => c.Academic_Year).filter(Boolean)));
-
-  // Filtered Candidates
-  const filteredCandidates = candidates.filter(c => {
-    const matchesSearch =
-      c.Full_Name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.Primary_Email || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.Candidate_ID && c.Candidate_ID.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (c.College_ID_Number && c.College_ID_Number.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (c.College_Name && c.College_Name.toLowerCase().includes(searchQuery.toLowerCase()));
-
-    const matchesCollege = collegeFilter === 'ALL' || c.College_Name === collegeFilter;
-    const matchesDept = deptFilter === 'ALL' || c.Department === deptFilter;
-    const matchesYear = yearFilter === 'ALL' || c.Academic_Year === yearFilter;
-    const matchesStatus = statusFilter === 'ALL' || c.Registration_Status === statusFilter;
-
-    return matchesSearch && matchesCollege && matchesDept && matchesYear && matchesStatus;
-  });
-
   const handleApprove = (c: Candidate) => {
     ApiService.approveRegistration(c.Candidate_ID, 'USR_ADMIN_001');
     onChange();
@@ -189,20 +134,17 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
     }
   };
 
-  const handleExportCsv = () => downloadCsv('candidates', [
-    ['Candidate_ID', 'Full_Name', 'Email', 'Mobile', 'College', 'Department', 'Semester', 'Status', 'Set', ...CONSOLIDATED_ASSESSMENTS.map(a => `${a.shortName} score`)],
-    ...filteredCandidates.map(c => [
-      c.Candidate_ID, c.Full_Name, c.Primary_Email, c.Mobile_Number, c.College_Name, c.Department, c.Current_Semester, c.Registration_Status,
-      formatSetLabel(ApiService.getCandidateAssignedSet(c.Candidate_ID)),
-      ...CONSOLIDATED_ASSESSMENTS.map(a => {
-        const attempt = currentAttempt(attempts, c.Candidate_ID, a.assessmentId);
-        return attempt && isFinished(attempt) ? attempt.Score : '';
-      })
-    ])
-  ]);
-
   return (
     <div className="space-y-6">
+      <CandidateDatabase
+        onChange={onChange}
+        onRegister={() => setIsRegisterModalOpen(true)}
+        onDeleteAll={handleClearAllRecords}
+        onOpen={(c, tab) => { setSelectedCandidate(c); setDetailModalTab(tab); }}
+        onSchedule={setScheduleModalCandidate}
+        onRetake={setRetakeModalCandidate}
+        onDecide={(c, isApproved) => (isApproved ? handleApprove(c) : handleReject(c))}
+      />
 
       {/* 10 DASHBOARD STATISTIC CARDS (PART 13 REQUIREMENT) */}
       <div>
@@ -367,254 +309,6 @@ export const RecruiterDashboard: React.FC<RecruiterDashboardProps> = ({
             );
           })}
         </div>
-      </div>
-
-      {/* CANDIDATES TABLE & MANAGEMENT TOOLBAR */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden space-y-4">
-
-        {/* Toolbar Header */}
-        <div className="p-6 border-b border-slate-200 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Candidates</h2>
-            <p className="text-xs text-slate-500">Manage registrations, schedules, retakes and results</p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              onClick={handleClearAllRecords}
-              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors border border-rose-200"
-              title="Permanently delete all candidate records"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete all candidates</span>
-            </button>
-
-            <button
-              onClick={() => void onSync()}
-              disabled={isSyncing}
-              className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors border border-emerald-200"
-              title="Pull latest candidate registrations and test attempts from Google Sheets"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'Syncing...' : 'Sync Google Sheets'}</span>
-            </button>
-
-            <button
-              onClick={handleExportCsv}
-              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
-
-            <button
-              onClick={() => setIsRegisterModalOpen(true)}
-              className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-1.5 transition-colors"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Register Candidate</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filters Row */}
-        <div className="px-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-            <input
-              type="text"
-              placeholder="Search name, email, roll..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <select
-            value={collegeFilter}
-            onChange={e => setCollegeFilter(e.target.value)}
-            className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
-          >
-            <option value="ALL">All Colleges</option>
-            {uniqueColleges.map(c => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-
-          <select
-            value={deptFilter}
-            onChange={e => setDeptFilter(e.target.value)}
-            className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
-          >
-            <option value="ALL">All Departments</option>
-            {uniqueDepts.map(d => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
-
-          <select
-            value={yearFilter}
-            onChange={e => setYearFilter(e.target.value)}
-            className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
-          >
-            <option value="ALL">All Academic Years</option>
-            {uniqueYears.map(y => (
-              <option key={y} value={y}>{y}</option>
-            ))}
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
-            className="px-3 py-2 text-xs rounded-xl border border-slate-300 font-medium text-slate-700"
-          >
-            <option value="ALL">All Registration Statuses</option>
-            <option value="PENDING_APPROVAL">Pending Approval</option>
-            <option value="APPROVED">Approved</option>
-            <option value="REJECTED">Rejected</option>
-          </select>
-        </div>
-
-        {/* Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
-              <tr>
-                <th className="py-3 px-6">Candidate Details</th>
-                <th className="py-3 px-4">College & Department</th>
-                <th className="py-3 px-4">Reg Status</th>
-                <th className="py-3 px-4">Assessments</th>
-                <th className="py-3 px-6 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredCandidates.length > 0 ? (
-                filteredCandidates.map(c => {
-                  return (
-                    <tr key={c.Candidate_ID} className="hover:bg-slate-50/80 transition-colors">
-                      {/* Name & ID */}
-                      <td className="py-4 px-6">
-                        <div className="flex items-center gap-3">
-                          <span aria-hidden="true" className="w-10 h-10 rounded-xl bg-blue-900 text-white font-bold text-sm flex items-center justify-center flex-shrink-0">
-                            {c.Full_Name.split(/\s+/).map(word => word[0]).slice(0, 2).join('').toUpperCase()}
-                          </span>
-                          <div>
-                            <span className="font-extrabold text-slate-900 block">{c.Full_Name}</span>
-                            <span className="text-[11px] text-slate-400 block font-mono">{c.Candidate_ID} • {c.Primary_Email}</span>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* College & Department */}
-                      <td className="py-4 px-4">
-                        <span className="font-semibold text-slate-800 block">{c.College_Name}</span>
-                        <span className="text-[11px] text-slate-500 block">{c.Department} ({c.Academic_Year})</span>
-                      </td>
-
-                      {/* Registration Status & Inline Approval */}
-                      <td className="py-4 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-1 rounded-xl text-[10px] font-bold ${c.Registration_Status === 'APPROVED'
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : c.Registration_Status === 'REJECTED'
-                              ? 'bg-rose-50 text-rose-800 border border-rose-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                            }`}>
-                            {(c.Registration_Status || 'APPROVED').replace(/_/g, ' ')}
-                          </span>
-
-                          {c.Registration_Status === 'PENDING_APPROVAL' && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => handleApprove(c)}
-                                className="p-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200"
-                                title="Approve Registration"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleReject(c)}
-                                className="p-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
-                                title="Reject Registration"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* 3 Assessments Status / Score Badges */}
-                      <td className="py-4 px-4">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {CONSOLIDATED_ASSESSMENTS.map(a => {
-                            const attempt = currentAttempt(attempts, c.Candidate_ID, a.assessmentId);
-                            const isDone = attempt && isFinished(attempt);
-                            return (
-                              <span key={a.assessmentId} title={a.name} className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${isDone ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                                A{a.order}: {isDone ? `${attempt.Score}/${attempt.Total_Marks}` : attempt ? 'In progress' : 'Pending'}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-4 px-6 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => {
-                              setSelectedCandidate(c);
-                              setDetailModalTab('ADMIN_CONTROLS');
-                            }}
-                            className="p-1.5 rounded-xl text-purple-700 bg-purple-50 hover:bg-purple-100 transition-colors"
-                            title="Edit details, duration and retakes"
-                          >
-                            <Sliders className="w-4 h-4" />
-                          </button>
-
-                          <button
-                            onClick={() => {
-                              setSelectedCandidate(c);
-                              setDetailModalTab('PSYCHOMETRICS');
-                            }}
-                            className="p-1.5 rounded-xl text-slate-500 hover:text-blue-900 hover:bg-blue-50 transition-colors"
-                            title="View full profile"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-
-                          <button
-                            onClick={() => setScheduleModalCandidate(c)}
-                            className="p-1.5 rounded-xl text-slate-500 hover:text-blue-900 hover:bg-blue-50 transition-colors"
-                            title="Schedule assessment"
-                          >
-                            <Calendar className="w-4 h-4" />
-                          </button>
-
-                          <button
-                            onClick={() => setRetakeModalCandidate(c)}
-                            className="p-1.5 rounded-xl text-slate-500 hover:text-purple-900 hover:bg-purple-50 transition-colors"
-                            title="Authorize Retake"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={5} className="py-12 text-center text-xs text-slate-400">
-                    No candidates match the specified filters.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
       </div>
 
       {/* MODAL 1: REGISTRATION MODAL */}

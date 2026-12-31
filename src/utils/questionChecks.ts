@@ -16,6 +16,26 @@ const optionText = (q: QuestionBankItem, key: (typeof OPTIONS)[number]) => Strin
 /** The same sentence with other numbers is still the same sentence. */
 const shape = (text: string) => text.toLowerCase().replace(/\d+/g, '#').trim();
 
+/** Correct answers that several questions of one paper share. One of them gives away the rest. */
+function sharedAnswers(questions: QuestionBankItem[]): Map<string, number> {
+  const uses = new Map<string, number>();
+  questions.forEach(q => {
+    const text = shape(optionText(q, q.Correct_Answer));
+    // Short options such as "42 km" may repeat by chance. A whole sentence may not.
+    if (text.length >= 25) uses.set(text, (uses.get(text) || 0) + 1);
+  });
+  return new Map([...uses].filter(([, n]) => n >= 3));
+}
+
+/** The questions of one paper that may be copied into a new set: complete, and not placeholder text. */
+export function usableQuestions(paper: QuestionBankItem[]): QuestionBankItem[] {
+  const shared = sharedAnswers(paper);
+  return paper.filter(q => {
+    const options = OPTIONS.map(key => optionText(q, key).toLowerCase());
+    return q.Question_Text.trim() && options.every(Boolean) && new Set(options).size === 4 && !shared.has(shape(optionText(q, q.Correct_Answer)));
+  });
+}
+
 /** Checks the questions of one assessment in one set. Drafts and deleted questions do not count. */
 export function checkPaper(all: QuestionBankItem[], assessmentId: string, setCode: QuestionSetCode): PaperCheck {
   const info = CONSOLIDATED_ASSESSMENTS.find(a => a.assessmentId === assessmentId);
@@ -34,13 +54,7 @@ export function checkPaper(all: QuestionBankItem[], assessmentId: string, setCod
   const repeated = questions.filter(q => new Set(OPTIONS.map(key => optionText(q, key).toLowerCase())).size < 4);
   if (repeated.length > 0) check.problems.push(`${repeated.length} questions show the same option twice.`);
 
-  // Short options such as "42 km" may repeat by chance. A whole sentence may not.
-  const uses = new Map<string, number>();
-  questions.forEach(q => {
-    const text = shape(optionText(q, q.Correct_Answer));
-    if (text.length >= 25) uses.set(text, (uses.get(text) || 0) + 1);
-  });
-  const copies = [...uses.values()].filter(n => n >= 3).reduce((sum, n) => sum + n, 0);
+  const copies = [...sharedAnswers(questions).values()].reduce((sum, n) => sum + n, 0);
   if (copies > 0) {
     const message = `${copies} of ${questions.length} questions share a correct answer with other questions, so one answer gives away the rest.`;
     (copies >= questions.length / 2 ? check.problems : check.warnings).push(message);
