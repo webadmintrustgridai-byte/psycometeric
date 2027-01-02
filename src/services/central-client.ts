@@ -3,7 +3,7 @@
  * session in HttpOnly cookies. Edit shared/central-auth/central-client.ts, then run sync.mjs.
  */
 export interface CentralUser {
-  role: "candidate" | "super_admin" | "reviewer";
+  role: "candidate" | "super_admin" | "admin" | "reviewer";
   email: string;
   fullName: string;
   candidateId?: string;

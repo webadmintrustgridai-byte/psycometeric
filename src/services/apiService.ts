@@ -744,6 +744,10 @@ export const ApiService = {
     }
 
     const signedIn = reply.user;
+    if (signedIn.role === 'reviewer' || signedIn.role === 'admin') {
+      window.location.assign('/workspace');
+      return { success: false, message: 'Opening your workspace…' };
+    }
     const now = new Date().toISOString();
     const userId = isAdmin ? 'USR_ADMIN_001' : reply.candidate.Candidate_ID;
     const session: AuthSession = {

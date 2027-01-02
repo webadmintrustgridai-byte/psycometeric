@@ -127,6 +127,8 @@ const central = createCentralAuth({
   cookiePrefix: 'tgtest',
   // The administrator signs in with the email and password alone, by the owner's decision.
   requireAdminMfa: false,
+  // Reviewers sign in here, but can use only /api/workspace. Every action below refuses them.
+  allowReviewers: true,
   allowSignUp: false,
   sessionCacheMs: 15_000,
   onCandidateSignIn: openAssessmentRecord,

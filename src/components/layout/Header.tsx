@@ -45,6 +45,14 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* User Profile Badge & Logout */}
           <div className="flex items-center gap-3">
+            {isAdmin && (
+              <a
+                href="/workspace"
+                className="px-3 py-2 rounded-xl text-xs font-bold text-blue-800 border border-slate-200 hover:bg-blue-50 transition-colors"
+              >
+                Reviewer workspace
+              </a>
+            )}
             {currentSession && (
               <div className="flex items-center gap-2.5">
                 <div className="hidden sm:flex flex-col text-right">

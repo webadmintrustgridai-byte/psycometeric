@@ -407,11 +407,12 @@ export function createCentralAuth(options) {
     const adminOf = user.app_metadata?.admin_of;
     if (adminOf) return adminOf === applicationId ? "super_admin" : "other_admin";
     const role = await rpc("resolve_active_platform_role", { p_auth_user_id: user.id });
-    return role === "super_admin" || role === "reviewer" ? role : null;
+    return ["super_admin", "admin", "reviewer"].includes(role) ? role : null;
   }
 
   const canAdminister = (role) =>
-    role === "super_admin" || (role === "reviewer" && Boolean(options.allowReviewers));
+    role === "super_admin" ||
+    (["admin", "reviewer"].includes(role) && Boolean(options.allowReviewers));
 
   async function refuseAdmin(session, role) {
     await endSession(session.access_token, "local").catch(() => {});
@@ -427,7 +428,7 @@ export function createCentralAuth(options) {
   function toAdminIdentity(user, role) {
     if (!user.email) throw new CentralAuthError("Administrator account is incomplete.", 403);
     const name = user.user_metadata?.full_name ?? user.user_metadata?.name;
-    const fallback = role === "super_admin" ? "Administrator" : "Reviewer";
+    const fallback = role === "reviewer" ? "Reviewer" : "Administrator";
     return {
       authUserId: user.id,
       email: normalizeCentralEmail(user.email),
@@ -1551,7 +1552,9 @@ export function createCentralAuth(options) {
     if (rule.access !== "public" && !admin && !candidate) {
       throw new CentralAuthError("Authentication required.", 401);
     }
-    if (rule.access === "admin" && admin?.role !== "super_admin") {
+    // Reviewers and limited admins work only in the workspace. An action for candidates would
+    // otherwise give them, as staff, every candidate's record.
+    if (admin ? admin.role !== "super_admin" : rule.access === "admin") {
       throw new CentralAuthError("Administrator access is required.", 403);
     }
     const cookieHeaders = session?.cookieHeaders ?? [];
