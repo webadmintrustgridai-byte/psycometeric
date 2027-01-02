@@ -230,6 +230,40 @@ const toEvaluation = (e) =>
 
 /* ------------------------------------------------------------------------------ workspace */
 
+// Answers from the CMS are remembered for a short time, so playing several videos stays quick.
+const CMS_CHECK_MS = 5 * 60_000;
+const cmsChecks = new Map();
+
+/**
+ * The CMS address of a video when the CMS really holds the whole file, otherwise null.
+ * Only files on our own CMS are accepted, and a copy of another size does not count.
+ */
+export async function findCmsVideo(address, size) {
+  let url;
+  try {
+    url = new URL(address);
+    const cms = new URL(process.env.CMS_WORDPRESS_URL?.trim() || "https://intercms.govenics.com");
+    if (url.origin !== cms.origin || !url.pathname.startsWith("/wp-content/uploads/")) return null;
+  } catch {
+    return null;
+  }
+  const known = cmsChecks.get(url.href);
+  let length = known?.until > Date.now() ? known.length : undefined;
+  if (length === undefined) {
+    try {
+      const reply = await fetch(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(4000) });
+      length = reply.ok ? Number(reply.headers.get("content-length")) || 0 : 0;
+    } catch {
+      length = 0;
+    }
+    if (cmsChecks.size > 2000) cmsChecks.clear();
+    // A failure is asked again soon, because the CMS may only be busy.
+    cmsChecks.set(url.href, { length, until: Date.now() + (length ? CMS_CHECK_MS : 15_000) });
+  }
+  const expected = Number(size) || 0;
+  return length > 0 && (!expected || expected === length) ? url.href : null;
+}
+
 export function createWorkspaces({ auth, applicationId, videoBucket = "loom-videos" }) {
   const database = createDatabase(auth);
   /** Asked for every request, so a deactivated account or a removed access counts at once. */
@@ -299,6 +333,20 @@ export function createWorkspaces({ auth, applicationId, videoBucket = "loom-vide
           p_candidate: id(body.candidateId),
           p_submission: text(body.submissionId, 200),
         });
+        // The rules above passed, so this person may see the video: from the CMS, or else from storage.
+        const query = new URLSearchParams({
+          select: "payload",
+          candidate_id: `eq.${body.candidateId}`,
+          application_id: "eq.video_portal",
+          record_type: "eq.Submissions",
+          "payload->record->>submission_id": `eq.${text(body.submissionId, 200)}`,
+          order: "updated_at.desc",
+          limit: "1",
+        });
+        const found = await auth.adminRequest(`/rest/v1/central_sync_records?${query}`);
+        const record = found.ok ? (await found.json())[0]?.payload?.record : null;
+        const cms = await findCmsVideo(record?.cms_media_url, record?.file_size_bytes);
+        if (cms) return { url: cms };
         const key = (path.includes("/") ? path : `videos/${path}`).split("/").map(encodeURIComponent).join("/");
         const response = await auth.adminRequest(`/storage/v1/object/sign/${videoBucket}/${key}`, {
           method: "POST",
